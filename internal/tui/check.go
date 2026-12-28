@@ -19,7 +19,10 @@ func checkLines(check *core.CheckRun) []string {
 	if check.Error != "" {
 		lines = append(lines, check.Error)
 	}
-	for _, command := range check.Commands {
+	for i, command := range check.Commands {
+		if command.Case != nil && (i == 0 || check.Commands[i-1].Case == nil) {
+			lines = append(lines, "Fresh checkout · required cases")
+		}
 		duration := (time.Duration(command.DurationMS) * time.Millisecond).Round(100 * time.Millisecond)
 		glyph := "✓"
 		if command.Failed() {

@@ -8,6 +8,7 @@ import (
 // Acceptance describes the evidence at inspection time. Ready still leaves
 // test coverage and the decision to take the change to the coordinator.
 type Acceptance struct {
+	ExecutionScope string   `json:"execution_scope,omitempty"`
 	RequiredCases  string   `json:"required_cases"`
 	Ready          bool     `json:"ready"`
 	CheckMatch     string   `json:"check_match"`
@@ -132,6 +133,7 @@ func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Accept
 	}
 	const rerun = "Inspect check details in status and run a new checked writer request."
 	a.RequiredCases = check.caseStatus(w.RequiredCases, len(w.CheckCommands), current)
+	a.ExecutionScope = a.executionScope(len(w.CheckCommands) > 0)
 	if a.RequiredCases != "not configured" && a.RequiredCases != "verified" {
 		a.block("required cases "+a.RequiredCases, rerun)
 	}
@@ -190,6 +192,48 @@ func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Accept
 		a.NextAction = "Confirm test coverage and inspect the diff before accepting."
 	}
 	return a
+}
+
+// Describe the limits of each piece of evidence, even when the writer is
+// ready. Only the coordinator's required cases run in disposable checkouts.
+func (a Acceptance) executionScope(local bool) string {
+	scope := "Git transfer checks content only.\n"
+	if local {
+		scope = "Local checks may use ignored files.\n" + scope
+	}
+	if a.RequiredCases == "not configured" {
+		return scope + "No fresh checkout evidence."
+	}
+	return scope + "Fresh checkout: required cases only (" + a.RequiredCases + ")."
+}
+
+// An older service can report a case verdict without the scope description.
+// Check the actual case records before displaying a verified fresh checkout.
+func (c *RequestChanges) VerifyExecutionScope() {
+	a := &c.Acceptance
+	if c.Worktree.Path == "" && !a.Ready && a.RequiredCases != "verified" {
+		return
+	}
+	count := 0
+	if c.Check != nil {
+		count = len(c.Check.Commands) - len(c.RequiredCases)
+	}
+	invalid := false
+	if a.RequiredCases == "verified" || a.Ready {
+		invalid = (a.RequiredCases != "verified" && a.RequiredCases != "not configured") ||
+			c.Worktree.Path == "" || c.Check == nil || a.CheckMatch != "verified" ||
+			c.Check.Status != checkPassed || len(c.Check.Commands) == 0 ||
+			count < 0 || c.Check.caseStatus(c.RequiredCases, count, c.Worktree.evidenceRevision()) != a.RequiredCases
+	}
+	if invalid {
+		a.RequiredCases = "unverified"
+		a.Ready = false
+		a.Blockers = append(a.Blockers, "required cases unverified")
+		a.NextAction = "Update the service and inspect again."
+	}
+	if invalid || (a.ExecutionScope == "" && a.RequiredCases != "") {
+		a.ExecutionScope = a.executionScope(count > 0)
+	}
 }
 
 func (check *CheckRun) completePass(commands []string, cases []RequiredCase) bool {

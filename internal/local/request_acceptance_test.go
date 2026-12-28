@@ -77,6 +77,41 @@ func TestRequestAcceptanceInspectionsNeverConfirmDelivery(t *testing.T) {
 	}
 }
 
+func TestRequestAcceptanceChecksOlderCaseEvidenceBeforeReportingFreshCheckout(t *testing.T) {
+	const old = `{
+		"request_id":"r","worktree":{"path":"/fixture","recovery":{},"revision":{"head":"head","tree":"tree"}},
+		"transfer":{"match":"verified","tree":"tree","head_tree":"tree"},
+		"required_cases":[{"version":"v1","command":"sh rate","input":"1","expected":"700"}],
+		"acceptance":{"ready":true,"check_match":"verified","required_cases":"verified","next_action":"inspect"},
+		"check":{"status":"passed","revision":{"head":"head","tree":"tree"},"commands":[
+			{"command":"sh smoke","exit_code":0},
+			{"command":"sh rate '1'","exit_code":0,"required_case":{"version":"v1","command":"sh rate","input":"1","expected":"700","status":"passed","actual":"700"}}
+		]}}`
+	for _, tc := range []struct {
+		name, response string
+		verified       bool
+	}{
+		{"complete", old, true},
+		{"missing output", strings.Replace(old, `"actual":"700"`, `"actual":""`, 1), false},
+		{"missing case", strings.Replace(old, `"required_case":`, `"unknown":`, 1), false},
+		{"stale revision", strings.Replace(old, `"head":"head"`, `"head":"new"`, 1), false},
+		{"missing check", strings.Replace(old, `"check":`, `"unknown":`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := clientForDirectory(t.TempDir(), coordinator)
+			client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, tc.response)
+			})}
+			got, err := client.InspectRequestChanges(t.Context(), "r", false)
+			a := got.Acceptance
+			if err != nil || a.Ready != tc.verified || (a.RequiredCases == "verified") != tc.verified ||
+				strings.Contains(a.ExecutionScope, "(verified)") != tc.verified {
+				t.Fatalf("older service: %+v %v", a, err)
+			}
+		})
+	}
+}
+
 func TestRequestAcceptanceRejectsOlderReadyWithoutKnownCheckout(t *testing.T) {
 	client := clientForDirectory(t.TempDir(), coordinator)
 	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

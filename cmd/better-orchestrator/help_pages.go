@@ -856,9 +856,10 @@ mcp_server_statuses shows the reported state of each Copilot MCP server.`,
 		usage:   []string{"changes REQUEST_ID [--patch]"},
 		description: `Inspect changes, test evidence, and reviews for a finished writing request.
 The JSON result identifies committed, staged, unstaged, and untracked paths
-and shows how evidence matches the current worktree. Read acceptance.blockers
-and acceptance.next_action before taking a change. A completed request can
-still have a failed check or an unverified review.`,
+and shows how evidence matches the current worktree. Read acceptance.execution_scope,
+acceptance.blockers and acceptance.next_action before taking a change. Local checks
+may use ignored files. Only required cases run in fresh checkouts. A completed
+request can still have a failed check or an unverified review.`,
 		options: `Output
   --patch        Include bounded patches for committed, staged, and unstaged
                  changes. By default, omit patch text.`,
