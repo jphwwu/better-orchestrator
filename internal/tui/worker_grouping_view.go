@@ -178,6 +178,16 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 	if resultDetail != "" {
 		details = append(details, base.Foreground(s.palette.warning).Render(resultDetail))
 	}
+	showOwner := m.workerGrouping() == local.GroupByState
+	if showOwner && info.requestNote != "" && worker.ProgressCheck == nil {
+		// Keep the conversation next to the notice, before the branch and
+		// runtime. A second width limit here would cut even short labels.
+		room := detailWidth - lipgloss.Width(resultDetail+partSeparator)
+		if room > 0 {
+			details = append(details, muted.Render(workerConversationLabel(worker, room)))
+		}
+		showOwner = false
+	}
 	if worker.ProgressCheck != nil {
 		details = append(details, base.Foreground(s.palette.warning).Render(progressCheckLabel))
 		if activity := latestWorkerActivity(worker); activity != "" {
@@ -190,7 +200,7 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 		room -= lipgloss.Width(partSeparator)
 	}
 	if room > 0 {
-		parts, activity := m.groupedWorkerParts(worker, room)
+		parts, activity := groupedWorkerParts(worker, room, showOwner)
 		if metadata := s.branchThen(info, room, parts, activity, base, muted); metadata != "" {
 			if detail != "" {
 				detail += base.Render(partSeparator)
@@ -208,17 +218,12 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 // groupedWorkerParts is the second row of a grouped entry in parts: what names
 // the worker's kind, model and context usage, and its latest activity, which
 // gives way first when the row is short.
-func (m model) groupedWorkerParts(worker core.Worker, width int) (parts []rowPart, activity string) {
+func groupedWorkerParts(worker core.Worker, width int, showOwner bool) (parts []rowPart, activity string) {
 	if worker.ProgressCheck == nil {
 		activity = workerActivity(worker)
 	}
-	if m.workerGrouping() == local.GroupByState {
-		owner := core.NormalizeOwnerLabel(worker.OwnerID, worker.OwnerLabel)
-		if owner == "" {
-			owner = "No conversation"
-		}
-
-		parts = append(parts, rowPart{text: conversationLabel(worker.OwnerID, owner, max(8, width/3))})
+	if showOwner {
+		parts = append(parts, rowPart{text: workerConversationLabel(worker, max(8, width/3))})
 	}
 
 	if strings.HasPrefix(activity, "✕ ") {
@@ -246,6 +251,14 @@ func (m model) groupedWorkerParts(worker core.Worker, width int) (parts []rowPar
 	}
 
 	return parts, activity
+}
+
+func workerConversationLabel(worker core.Worker, width int) string {
+	owner := core.NormalizeOwnerLabel(worker.OwnerID, worker.OwnerLabel)
+	if owner == "" {
+		owner = "No conversation"
+	}
+	return conversationLabel(worker.OwnerID, owner, width)
 }
 
 // The project name alone cannot distinguish two Codex chats in one checkout.
