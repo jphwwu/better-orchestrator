@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// checkFixture is a repository with the check script, the push hook and a
+// checkFixture is a repository with the check script, its Git hooks and a
 // remote. A fake go records every test run and fails while the file fail
 // exists.
 type checkFixture struct {
@@ -27,7 +27,7 @@ func newCheckFixture(t *testing.T) checkFixture {
 	f := checkFixture{t: t, root: filepath.Join(dir, "repo"), remote: filepath.Join(dir, "remote.git"), tools: filepath.Join(dir, "tools")}
 	f.command(dir, "git", "init", "-q", "--bare", f.remote)
 	f.command(dir, "git", "init", "-q", "-b", "main", f.root)
-	for _, path := range []string{"scripts/check.sh", ".githooks/pre-push"} {
+	for _, path := range []string{"scripts/check.sh", ".githooks/pre-commit", ".githooks/pre-push"} {
 		content, err := os.ReadFile(filepath.Join("..", "..", path))
 		if err != nil {
 			t.Fatal(err)
@@ -40,6 +40,7 @@ case "$1" in
 env) case "$2" in
 	GOVERSION) printf 'go1.0\ndarwin\narm64\n' ;;
 	GOFLAGS) echo "$GOFLAGS" ;;
+	GOWORK) echo "$GOWORK" ;;
 	*) echo ;;
 	esac ;;
 test) case " $* " in *" -list "*) [ ! -f "`+f.tools+`/tests" ] || cat "`+f.tools+`/tests"; exit 0 ;; esac
@@ -72,7 +73,7 @@ func (f checkFixture) try(dir, name string, args ...string) (string, error) {
 	command := exec.CommandContext(f.t.Context(), name, args...)
 	command.Dir = dir
 	command.Env = append(os.Environ(), "PATH="+f.tools+":"+os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
+		"GOFLAGS=", "GOWORK=", "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
 	output, err := command.CombinedOutput()
 	return string(output), err
 }
@@ -127,6 +128,83 @@ func TestPushTestsATreeThatPassedOnlyOnce(t *testing.T) {
 	if f.runs() != 3 {
 		t.Errorf("the plain check ran the tests %d times, want 3", f.runs())
 	}
+}
+
+func TestRejectedPushKeepsPassWithNestedWorktree(t *testing.T) {
+	f := newCheckFixture(t)
+	f.write(filepath.Join(f.root, ".git", "info", "exclude"), "/.claude/\nignored.go\n", 0o644)
+	nested := filepath.Join(f.root, ".claude", "worktrees", "other writer")
+	f.command(f.root, "git", "worktree", "add", "-q", "--detach", nested)
+	f.write(filepath.Join(nested, "ignored.go"), "package main\n", 0o644)
+	f.write(filepath.Join(f.remote, "hooks", "pre-receive"), "#!/bin/sh\necho rejecting-push >&2\nexit 1\n", 0o755)
+	rejectPush := func() string {
+		t.Helper()
+		output, err := f.try(f.root, "git", "push", "origin", "main")
+		if err == nil || !strings.Contains(output, "rejecting-push") {
+			t.Fatalf("push did not reach the rejecting remote:\n%s", output)
+		}
+		return output
+	}
+
+	rejectPush()
+	record := filepath.Join(f.root, ".git", "checked-trees")
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := strings.TrimSpace(f.command(f.root, "git", "rev-parse", "HEAD^{tree}"))
+	if !strings.HasSuffix(string(data), " "+tree+" go1.0 darwin arm64\n") || f.runs() != 1 {
+		t.Fatalf("after the rejected push, got record %q and %d runs", data, f.runs())
+	}
+	if output := rejectPush(); !strings.Contains(output, "passed the full check") || f.runs() != 1 {
+		t.Fatalf("the retry ran tests %d times in total:\n%s", f.runs(), output)
+	}
+}
+
+func TestNestedWorktreeDoesNotHideLocalChanges(t *testing.T) {
+	f := newCheckFixture(t)
+	f.write(filepath.Join(f.root, ".git", "info", "exclude"), "/.scratch/\n/visible/\n", 0o644)
+	dir := ".scratch/writer [1]"
+	f.command(f.root, "git", "worktree", "add", "-q", "--detach", dir)
+	f.command(f.root, "scripts/check.sh")
+	if output := f.command(f.root, "scripts/check.sh", "--unless-passed"); f.runs() != 1 {
+		t.Fatalf("the ignored writer blocked a clean check:\n%s", output)
+	}
+
+	wantRun := func(reason string, args ...string) {
+		t.Helper()
+		before := f.runs()
+		output := f.command(f.root, "env", append(args, "scripts/check.sh", "--unless-passed")...)
+		if f.runs() != before+1 {
+			t.Errorf("reused a clean check despite %s:\n%s", reason, output)
+		}
+	}
+	wantRun("test options", "GOFLAGS=-tags=extra")
+	wantRun("a Go workspace", "GOWORK=/workspace/go.work")
+	for _, path := range []string{dir + "-other/ignored.go", ".scratch/writer 1/ignored.go", "local.go"} {
+		local := filepath.Join(f.root, path)
+		f.write(local, "package main\n", 0o644)
+		wantRun(path)
+		if err := os.Remove(local); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A directory entry alone does not establish worktree ownership.
+	unregistered := filepath.Join(f.root, ".scratch", "standalone")
+	f.command(f.root, "git", "init", "-q", unregistered)
+	f.write(filepath.Join(unregistered, "ignored.go"), "package main\n", 0o644)
+	wantRun("an unregistered repository")
+	if err := os.Rename(unregistered, filepath.Join(filepath.Dir(f.root), "standalone")); err != nil {
+		t.Fatal(err)
+	}
+	if output := f.command(f.root, "scripts/check.sh", "--unless-passed"); !strings.Contains(output, "passed the full check") {
+		t.Fatalf("the clean tree lost its pass:\n%s", output)
+	}
+
+	// Go can still visit a checkout in an ordinary package directory.
+	f.command(f.root, "git", "worktree", "add", "-q", "--detach", "visible")
+	wantRun("a visible nested worktree")
 }
 
 func TestCheckRecordsOnlyWhatItTested(t *testing.T) {

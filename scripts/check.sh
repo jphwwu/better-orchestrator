@@ -39,13 +39,37 @@ esac
 readonly record_seconds=86400
 record="$(git rev-parse --path-format=absolute --git-common-dir)/checked-trees"
 
+# An ignored worktree can appear as a directory (with a trailing slash)
+# even with the *.go pathspec. Only exempt registered checkouts under
+# directories that Go skips when expanding ./...
+in_nested_worktree() {
+	local root=$1 path=$2 field dir found=false
+	while IFS= read -r -d '' field; do
+		[[ $field == "worktree $root/"* ]] || continue
+		dir=${field#"worktree $root/"}
+		[[ $path == "$dir/"* ]] || continue
+		case "/$dir/" in
+		*/.*/* | */_*/* | */testdata/*) [ -f "$dir/.git" ] && found=true ;;
+		esac
+	done
+	$found
+}
+
+no_ignored_go_files() {
+	local root path
+	root=$(pwd -P) || return 1
+	git ls-files -oi --exclude-standard -z -- '*.go' | while IFS= read -r -d '' path; do
+		git worktree list --porcelain -z | in_nested_worktree "$root" "$path" || return 1
+	done
+}
+
 # Prints what the check depends on: the committed tree, the Go version and the
 # platform. Prints nothing when the tests would cover something else than the
 # commit: other files, also ignored Go files, or options that change what go
 # test runs.
 checked_state() {
 	local changes tree platform
-	changes=$(git status --porcelain -uall && git ls-files -oi --exclude-standard -- '*.go') && [ -z "$changes" ] || return 0
+	changes=$(git status --porcelain -uall) && [ -z "$changes" ] && no_ignored_go_files || return 0
 	[ -z "$(go env GOFLAGS)" ] && [ -z "$(go env GOWORK)" ] || return 0
 	tree=$(git rev-parse --verify --quiet 'HEAD^{tree}') || return 0
 	platform=$(go env GOVERSION GOOS GOARCH | paste -sd ' ' -) || return 0

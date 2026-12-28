@@ -749,6 +749,8 @@ A writing worker can have a check: shell commands that the service itself runs a
 
 Run the commands you give as checks once yourself in an empty worktree first if you are unsure they work offline in the host sandbox: a check that always fails keeps every writer from reaching its review.
 
+**Pushing Better Orchestrator itself.** The pre-push hook can reuse a [full check](reference.md#build-and-run) when Git reports an ignored, registered worktree under a directory that Go skips for `./...`, such as `.claude/worktrees/`. Ignored Go files in the checkout itself still require a fresh check.
+
 ### Set required cases before a writer starts
 
 Use `--required-case` once per input, or pass an array of the same objects as `required_cases` to `preview_worker_start` and `start_worker`. Choose a command that calls the implementation directly. A writer's own test script may change.
