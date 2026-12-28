@@ -212,6 +212,9 @@ func rollbackNewWorktree(repository string, tree *Worktree) error {
 	defer cancel()
 
 	err := removeWorktreeAt(tree.Path, func() error {
+		if err := checkRemovalContent(ctx, tree, tree.BaseCommit); err != nil {
+			return err
+		}
 		_, err := gitOutput(ctx, repository, "worktree", "remove", tree.Path)
 		return err
 	})
@@ -473,6 +476,9 @@ func (s *Service) rollBackStart(w *Worker) error {
 	case err == nil:
 		err = rollbackNewWorktree(w.Repository, tree)
 	case errors.Is(err, os.ErrNotExist):
+		if !worktreeWasRemoved(tree) {
+			return fmt.Errorf("cannot verify the checkout or its registration: %w. Save local work and inspect git worktree list before retrying cleanup", err)
+		}
 		// The checkout went earlier; a branch deletion that failed then is
 		// retried here.
 		err = deleteStartBranch(ctx, w.Repository, tree)
