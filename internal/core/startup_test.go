@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -66,6 +67,29 @@ func newStartupTestService(t *testing.T, stateDir string, backend startupTestBac
 	})
 
 	return service
+}
+
+func waitForStartupBackend(t *testing.T, service *Service, requestID string, entered <-chan struct{}) {
+	t.Helper()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(30 * time.Second)
+	for {
+		select {
+		case <-entered:
+			return
+		case <-tick.C:
+			status, err := service.Status(requestID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.finished() {
+				t.Fatalf("request %s ended before backend startup (%s): %s", requestID, status.Status, status.Error)
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for backend startup for request %s", requestID)
+		}
+	}
 }
 
 func initStartupTestRepository(t *testing.T) string {
@@ -253,7 +277,7 @@ func TestSubmitExplainsAClosedStartOnlyToItsOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			<-backend.entered
+			waitForStartupBackend(t, s, start.RequestID, backend.entered)
 			tree := s.List().Workers[0].Worktree
 			if err := s.CloseWorker(t.Context(), start.WorkerID); err != nil {
 				t.Fatal(err)

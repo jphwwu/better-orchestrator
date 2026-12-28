@@ -18,7 +18,7 @@ func TestWorktreeWaitDoesNotPublishAProvisionalCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-backend.entered
+	waitForStartupBackend(t, s, start.RequestID, backend.entered)
 	if tree := s.List().Workers[0].Worktree; tree == nil {
 		t.Fatal("expected a provisional checkout before runtime activation")
 	}

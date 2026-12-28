@@ -409,3 +409,30 @@ func TestChangesExplainAnUncheckedIndexWithoutLeakingPaths(t *testing.T) {
 		t.Errorf("repair changed the historical result: %+v", changes)
 	}
 }
+
+func TestChangesExplainAnUnverifiableInitializedSubmodule(t *testing.T) {
+	t.Parallel()
+	f, tree := startWriterWithGitlink(t)
+	result := finishChangesFixture(t, f)
+	// Initialize after completion so the service inspects the module before quarantine.
+	gitFixture(t, tree.Path, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+	module := filepath.Join(tree.Path, "libs/module")
+	const name = "token=fixture-secret"
+	if err := os.WriteFile(filepath.Join(module, name), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		changes := inspectChanges(t, f.service, result.RequestID, true)
+		revision := changes.Worktree.Revision
+		if changes.FinishMatch != "unverified" || !revision.TreeUnavailable || revision.Changes == "" ||
+			!strings.Contains(revision.TreeError, want) || strings.Contains(revision.TreeError, tree.Path) ||
+			strings.Contains(revision.TreeError, "fixture-secret") {
+			t.Errorf("finish %s, revision %+v, want safe %q diagnostic", changes.FinishMatch, revision, want)
+		}
+	}
+	check("differs from")
+	gitFixture(t, module, "add", name)
+	gitFixture(t, module, "update-index", "--skip-worktree", name)
+	check("unchecked")
+}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -202,6 +203,33 @@ func TestWriterWarnsAboutMissingSubmodulesBeforeItsFirstStep(t *testing.T) {
 			}
 			finishChangesFixture(t, f)
 		})
+	}
+}
+
+func TestWriterWarnsAboutMissingSubmodulesWhenChangesCannotBeHashed(t *testing.T) {
+	t.Parallel()
+	f, tree := startWriterWithGitlink(t)
+	finishChangesFixture(t, f)
+	if err := os.WriteFile(filepath.Join(tree.Path, "unreadable"), []byte("private"), 0000); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.service.Submit(SubmitInput{WorkerID: f.receipt.WorkerID, Task: "Continue"}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case req := <-f.started:
+		status, err := f.service.Status(next.RequestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		warning := status.CoordinatorResult(false).SubmoduleWarning
+		if !status.Revision.Unavailable || status.Revision.Changes != "" || !strings.Contains(warning, "quarantine") ||
+			!strings.Contains(req.Task, warning) {
+			t.Fatalf("revision %+v, status warning %q, prompt %q", status.Revision, warning, req.Task)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("writer never received the follow-up")
 	}
 }
 

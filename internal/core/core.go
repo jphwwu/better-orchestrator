@@ -1038,6 +1038,16 @@ func (s *Service) recordStartLocked(run *workerRun, request *requestRun) error {
 	return nil
 }
 
+// A failed start is no longer addressable. Only its owner may learn about it.
+func (s *Service) visibleFailedStartLocked(workerID, ownerID string) (Worker, bool) {
+	w := s.failedStarts[workerID]
+	owns := s.privateSession || (ownerID != "" && ownerID == w.OwnerID)
+	if !owns || !w.StartupFailed || s.setAside[workerID] {
+		return Worker{}, false
+	}
+	return w, true
+}
+
 func (s *Service) Submit(input SubmitInput, sender Sender) (Receipt, error) {
 	if input.RunLabel != "" {
 		return Receipt{}, errors.New("run_label requires a run submission")
@@ -1144,11 +1154,7 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		if target == nil {
 			run, err = s.workerLocked(input.WorkerID)
 			if err != nil {
-				// A failed start is no longer addressable. Only its owner
-				// may learn that it was closed, even after waiting below.
-				w := s.failedStarts[input.WorkerID]
-				owns := s.privateSession || (w.OwnerID != "" && w.OwnerID == input.WorkerOwner.OwnerID)
-				if owns && w.StartupFailed && w.Closed && !s.setAside[w.ID] {
+				if w, ok := s.visibleFailedStartLocked(input.WorkerID, input.WorkerOwner.OwnerID); ok && w.Closed {
 					return Receipt{}, newClosedWorkerError(w)
 				}
 				return Receipt{}, err

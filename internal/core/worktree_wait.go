@@ -25,8 +25,7 @@ func (s *Service) WaitForWorktree(ctx context.Context, workerID, ownerID string)
 		}
 		run, err := s.workerLocked(workerID)
 		if err != nil {
-			w := s.failedStarts[workerID]
-			if w.StartupFailed && !s.setAside[workerID] && (s.privateSession || ownerID != "" && ownerID == w.OwnerID) {
+			if w, ok := s.visibleFailedStartLocked(workerID, ownerID); ok {
 				return ReadyWorktree{}, fmt.Errorf("worker startup did not complete; inspect request %s", w.LatestRequestID)
 			}
 			return ReadyWorktree{}, err
