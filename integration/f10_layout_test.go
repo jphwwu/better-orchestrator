@@ -87,7 +87,9 @@ func TestF10ShowsTheFailedCheckAndChangedFileBeforeRevisionEvidence(t *testing.T
 					terminal.expectAfter(ctx, t, start, want)
 				}
 				if size.cols == 110 {
-					terminal.expectAfter(ctx, t, start, "quest.")
+					terminal.expectScreen(t, int(size.rows), int(size.cols), "file, failure and action together",
+						screenHas("Acceptance · blocked", "Committed · \"greet.py\"", "✕ "+greetingCheck+" · exit 1",
+							"Next · Inspect check details in status", "quest."))
 				}
 				if size.cols == 146 {
 					terminal.expectAfter(ctx, t, start, patch)

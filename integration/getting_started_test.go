@@ -11,11 +11,27 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
-func TestGettingStartedQuickStart(t *testing.T) {
+func guideExample(t *testing.T, heading string) (string, string) {
+	t.Helper()
 	guide := readFile(t, "../docs/getting-started.md")
-	_, start, _ := strings.Cut(guide, "## 2. Start a worker")
-	prompt, command, _ := strings.Cut(start, "```sh\n")
-	command, _, _ = strings.Cut(command, "\n```")
+	_, section, found := strings.Cut(guide, heading)
+	prompt, example, fenced := strings.Cut(section, "```sh\n")
+	command, _, closed := strings.Cut(example, "\n```")
+	if !found || !fenced || !closed {
+		t.Fatalf("missing shell example under %q", heading)
+	}
+	return prompt, command
+}
+
+func buildQuickStartAdapter(t *testing.T, adapter string) {
+	t.Helper()
+	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", adapter, "testdata/quick_start_adapter.go").CombinedOutput(); err != nil {
+		t.Fatalf("build local adapter: %v\n%s", err, output)
+	}
+}
+
+func TestGettingStartedQuickStart(t *testing.T) {
+	prompt, command := guideExample(t, "## 2. Start a worker")
 	const check = "grep -Fxq '## Quick Start' README.md"
 	const task = "Add a Quick Start section to README.md. Ask which example command to show, then commit your changes."
 	const example = `"$BO_BIN" start --runtime codex --role writing --repo "$HOME/src/acme-api" --name "Quick start" \
@@ -26,9 +42,7 @@ func TestGettingStartedQuickStart(t *testing.T) {
 	}
 
 	adapter := filepath.Join(t.TempDir(), "codex")
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", adapter, "testdata/quick_start_adapter.go").CombinedOutput(); err != nil {
-		t.Fatalf("build local adapter: %v\n%s", err, output)
-	}
+	buildQuickStartAdapter(t, adapter)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", adapter)
 	for _, tc := range []struct {
 		name, status, acceptance string

@@ -985,10 +985,10 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 			m.scrollSetup(1)
 			return m, nil
 		case "pgup":
-			m.scrollSetup(-max(1, m.geometry().body.h-3))
+			m.scrollSetup(-setupPageSize(m.geometry().body))
 			return m, nil
 		case "pgdown":
-			m.scrollSetup(max(1, m.geometry().body.h-3))
+			m.scrollSetup(setupPageSize(m.geometry().body))
 			return m, nil
 		}
 	}

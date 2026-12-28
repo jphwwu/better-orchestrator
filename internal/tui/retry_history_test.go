@@ -230,3 +230,19 @@ func TestRetryWithFailedCheckKeepsBothOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryInCompactFlatCardKeepsFailureAndCompletion(t *testing.T) {
+	m := retryHistoryModel(80, local.GroupFlat)
+	m.height = 24
+	m.data.Workers[0].LatestActivity = "Done"
+	r := m.data.Requests["retry"]
+	r.Check = &core.CheckRun{Status: "failed"}
+	m.data.Requests["retry"] = r
+	g := m.geometry()
+	text := strings.Join(m.workerList(g.workers.w-2, g), "\n")
+	for _, want := range []string{"check failed", "completed", "1 older failure", "no commit"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %s: %s", want, text)
+		}
+	}
+}

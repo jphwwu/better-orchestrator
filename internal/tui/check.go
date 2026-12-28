@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -46,28 +45,48 @@ func checkLines(check *core.CheckRun) []string {
 	return lines
 }
 
-// checkOutputLines puts the first retained diagnostic next to the failed
-// command, ahead of any build progress written to stdout.
+// Lead with a recognizable diagnostic. If there is none, prefer the
+// first stderr line to ordinary build progress. Keep the remaining output.
 func checkOutputLines(output string) []string {
 	lines := strings.Split(output, "\n")
-	nonBlank := func(line string) bool { return strings.TrimSpace(line) != "" }
-	if index := slices.Index(lines, "[stderr]"); index >= 0 {
-		if first := slices.IndexFunc(lines[index+1:], nonBlank); first >= 0 {
-			stderr := lines[index+1+first:]
-			stderr[0] = "[stderr] " + stderr[0]
-			return slices.Concat(stderr, lines[:index])
+	stream, first, fallback := "", -1, -1
+	label, fallbackLabel := "", ""
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		switch line {
+		case "[stdout]", "[stderr]":
+			stream = line
+			continue
+		case "":
+			continue
+		}
+		if fallback < 0 || stream == "[stderr]" && fallbackLabel != stream {
+			fallback, fallbackLabel = i, stream
+		}
+		if core.IsDiagnosticLine(line) {
+			first, label = i, stream
+			break
 		}
 	}
-	first := slices.IndexFunc(lines, nonBlank)
+	if first < 0 {
+		first, label = fallback, fallbackLabel
+	}
 	if first < 0 {
 		return nil
 	}
-	lines = lines[first:]
-	if lines[0] == "[stdout]" {
-		if first := slices.IndexFunc(lines[1:], nonBlank); first >= 0 {
-			lines = lines[first+1:]
-			lines[0] = "[stdout] " + lines[0]
-		}
+	diagnostic := lines[first]
+	if label != "" {
+		diagnostic = label + " " + diagnostic
 	}
-	return lines
+	// A stream label and leading whitespace belong to its first line.
+	before := lines[:first]
+	for len(before) > 0 && strings.TrimSpace(before[len(before)-1]) == "" {
+		before = before[:len(before)-1]
+	}
+	if len(before) > 0 && before[len(before)-1] == label {
+		before = before[:len(before)-1]
+	}
+	result := []string{diagnostic}
+	result = append(result, before...)
+	return append(result, lines[first+1:]...)
 }

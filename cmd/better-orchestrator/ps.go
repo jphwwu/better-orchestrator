@@ -470,14 +470,27 @@ func fitPSColumns(columns []psColumn) []psColumn {
 	}
 	slices.SortStableFunc(order, func(a, b int) int { return columns[a].yields - columns[b].yields })
 
-	for _, index := range order {
-		if excess := total() - psWidth; excess > 0 {
-			columns[index].width = max(columns[index].least, columns[index].width-excess)
-		}
-	}
-	for _, index := range order {
-		if excess := total() - psWidth; excess > 0 && columns[index].compactLeast > 0 {
-			columns[index].width = max(columns[index].compactLeast, columns[index].width-excess)
+	// A large OLD count can need more than the three cells of its
+	// heading. Only then let compact columns shrink to one character
+	// plus an ellipsis. Never widen a naturally short column.
+	for pass := range 3 {
+		for _, index := range order {
+			excess := total() - psWidth
+			if excess <= 0 {
+				return columns
+			}
+			c := &columns[index]
+			floor := c.least
+			if pass > 0 {
+				if c.compactLeast == 0 {
+					continue
+				}
+				floor = c.compactLeast
+				if pass == 2 {
+					floor = 2
+				}
+			}
+			c.width -= min(excess, max(0, c.width-floor))
 		}
 	}
 

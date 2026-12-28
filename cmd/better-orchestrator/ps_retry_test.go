@@ -199,3 +199,23 @@ func TestPSRetryHistoryIgnoresACanceledReadersLateSnapshot(t *testing.T) {
 		t.Fatalf("ps sent %q", got)
 	}
 }
+
+func TestPSKeepsApprovalAndLargeFailureCountsWithinWidth(t *testing.T) {
+	rows := psRows(psSnapshot())
+	const outcome = "◐ check skipped · completed · prior interruption"
+	rows[1].state, rows[1].stateMinimum = outcome, lipgloss.Width(outcome)
+	for _, count := range []string{"✕100", "✕10000"} {
+		rows[1].olderFailures = count
+		var out bytes.Buffer
+		renderWorkerTable(&out, rows, false)
+		lines := psLines(&out)
+		if !strings.Contains(lines[2], outcome) || !strings.HasSuffix(lines[2], count) || !strings.Contains(lines[3], "approval") {
+			t.Fatal(out.String())
+		}
+		for _, line := range lines {
+			if lipgloss.Width(line) > psWidth || !slices.Equal(cellOffsets(line), cellOffsets(lines[0])) {
+				t.Fatalf("misaligned table or width %d exceeds %d:\n%s", lipgloss.Width(line), psWidth, out.String())
+			}
+		}
+	}
+}

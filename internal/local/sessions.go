@@ -82,6 +82,15 @@ func TUICommand(sessionID, repository string) string {
 	return command
 }
 
+// BinaryAssignment lets the examples use the running build from another
+// directory, even when its installation directory is not on PATH.
+func BinaryAssignment(executable string) string {
+	if executable == "" {
+		executable = "better-orchestrator"
+	}
+	return "BO_BIN=" + shellQuote(executable)
+}
+
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9._/:@%+=,-]+$`)
 
 // shellQuote quotes a word for a POSIX shell only when it needs it.

@@ -111,6 +111,14 @@ func (s *theme) workerCard(worker core.Worker, info cardInfo, width int, selecte
 	bodyWidth := width - 4
 
 	body := []string{info.styledText(s, lipgloss.NewStyle())}
+	if info.completedAfterFailure && lipgloss.Width(info.word) > bodyWidth {
+		// Prefer a complete retry outcome to a clipped warning. Keep
+		// the unread history on its own row below these short labels.
+		body = nil
+		for _, part := range strings.Split(info.word, partSeparator) {
+			body = append(body, lipgloss.NewStyle().Foreground(info.color(s)).Render(part))
+		}
+	}
 	if note := info.resultDetail(); note != "" {
 		body = append(body, s.warning.Render(note))
 	}

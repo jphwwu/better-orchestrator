@@ -18,10 +18,7 @@ import (
 func TestGettingStartedDirectCLIPreviewAndStart(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	guide := readFile(t, "../docs/getting-started.md")
-	_, direct, _ := strings.Cut(guide, "### Direct CLI")
-	_, example, _ := strings.Cut(direct, "```sh\n")
-	example, _, _ = strings.Cut(example, "\n```")
+	_, example := guideExample(t, "### Direct CLI")
 	const check = "test -s HELLO.md"
 	if !strings.HasPrefix(example, `"$BO_BIN" start --preview `) ||
 		!strings.Contains(example, `--check "`+check+`"`) {
@@ -33,9 +30,7 @@ func TestGettingStartedDirectCLIPreviewAndStart(t *testing.T) {
 
 	dir := t.TempDir()
 	adapter := filepath.Join(dir, "app-server")
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", adapter, "testdata/quick_start_adapter.go").CombinedOutput(); err != nil {
-		t.Fatalf("build local adapter: %v\n%s", err, output)
-	}
+	buildQuickStartAdapter(t, adapter)
 	launches := filepath.Join(dir, "launches")
 	codex := filepath.Join(dir, "codex")
 	script := "#!/bin/sh\n" +

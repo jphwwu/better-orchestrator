@@ -126,7 +126,7 @@ The TUI fetches changes to the worker list and requests conversation details as 
 
 ### First run
 
-With no sessions, the TUI offers a direct CLI start, optional MCP setup for a coordinating agent, and the offline `better-orchestrator demo`. The direct Codex example needs a signed-in Codex CLI and works without Claude Code or MCP registration. Run the preview in a disposable repository with an initial commit. The preview shows the resolved settings without starting a worker. Actual execution uses the provider account, and Codex can read outside the project. On macOS, use F10 on the worker to inspect what changed and which checks ran. [First worker walkthrough](getting-started.md) A Claude Code login failure is reported from structured authentication events in the affected turn. After a tool starts, no automatic login retry repeats its effects.
+With no sessions, the TUI offers a direct CLI start, optional MCP setup for a coordinating agent, and the offline `better-orchestrator demo`. The direct Codex example needs a signed-in Codex CLI and works without Claude Code or MCP registration. Use the displayed BO_BIN assignment in the second terminal to run the same binary. Run the preview in a disposable repository with an initial commit. The preview shows the resolved settings without starting a worker. Actual execution uses the provider account, and Codex can read outside the project. On macOS, use F10 on the worker to inspect what changed and which checks ran. [First worker walkthrough](getting-started.md) A Claude Code login failure is reported from structured authentication events in the affected turn. After a tool starts, no automatic login retry repeats its effects.
 
 ## Your client
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/doctor"
+	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
 func (m model) setupShown() bool {
@@ -32,9 +33,8 @@ func (m model) setupLines(width int) []string {
 		s.text.Render("Preview shows settings without a worker or model request."),
 		s.text.Render("Remove --preview to start and use your subscription or API billing."),
 		s.text.Render("Codex can also read files outside this project."),
-		s.bold.Render("better-orchestrator start --preview \\"),
-		s.bold.Render(`  --runtime codex --role writing \`),
-		s.bold.Render(`  --repo "$PWD" \`),
+		s.bold.Render(clean(local.BinaryAssignment(m.executable))),
+		s.bold.Render(`"$BO_BIN" start --preview --runtime codex --role writing --repo "$PWD" \`),
 	}
 	// The service runs --check in the macOS host sandbox.
 	if m.keys.mac {
@@ -77,14 +77,17 @@ func (m model) setupLines(width int) []string {
 	return wrapped
 }
 
-// Reserve one row for scroll keys whenever the setup does not fit.
+// The frame takes two rows. A scrolling page also needs one row for its keys.
+func setupPageSize(area rect) int {
+	return max(1, area.h-3)
+}
+
 func (m model) visibleSetup(area rect) []string {
 	lines := m.setupLines(area.w - 4)
-	rows := area.h - 2
-	if len(lines) <= rows {
+	if len(lines) <= area.h-2 {
 		return lines
 	}
-	rows--
+	rows := setupPageSize(area)
 	start := min(m.setupOffset, len(lines)-rows)
 	s := m.theme()
 	return append([]string{s.muted.Render("↑/↓ scroll setup")}, lines[start:start+rows]...)
@@ -95,7 +98,7 @@ func (m *model) scrollSetup(delta int) {
 	lines := m.setupLines(area.w - 4)
 	maxOffset := 0
 	if len(lines) > area.h-2 {
-		maxOffset = len(lines) - (area.h - 3)
+		maxOffset = len(lines) - setupPageSize(area)
 	}
 	start := min(m.setupOffset, maxOffset)
 	m.setupOffset = min(maxOffset, max(0, start+delta))

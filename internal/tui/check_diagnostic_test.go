@@ -24,3 +24,24 @@ func TestCheckDetailLeadsWithTheDiagnosticOrReason(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckDetailFindsDiagnosticsPastProgress(t *testing.T) {
+	for _, tc := range []struct {
+		output, first string
+	}{
+		{"Preparing\nFAIL: TestBuild\n[stderr]\ncleanup", "FAIL: TestBuild"},
+		{"[stderr]\nstarting\nerror: bad config", "[stderr] error: bad config"},
+		{"[stdout]\ncompiling\nFAIL: TestBuild\n[stderr]\ncleanup", "[stdout] FAIL: TestBuild"},
+		{"[stdout]\ncompile\n[stderr]\nlinking\nfixture.go:3:9: undefined: value", "[stderr] fixture.go:3:9: undefined: value"},
+	} {
+		lines := checkOutputLines(tc.output)
+		if len(lines) == 0 || lines[0] != tc.first {
+			t.Errorf("want %q first, got %q", tc.first, lines)
+		}
+		for _, line := range strings.Split(tc.output, "\n") {
+			if !strings.Contains(strings.Join(lines, "\n"), line) {
+				t.Errorf("lost %q in %q", line, lines)
+			}
+		}
+	}
+}

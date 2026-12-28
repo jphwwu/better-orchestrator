@@ -193,6 +193,12 @@ func failureOutput(output string) (string, SandboxEvidence) {
 	return cmp.Or(stderrDiagnostic, diagnostic, lastStderr), SandboxNone
 }
 
+// IsDiagnosticLine recognizes errors in retained tool and check output.
+// It makes no claim about the cause of an error.
+func IsDiagnosticLine(line string) bool {
+	return errorLine.MatchString(line) || looksLikeSandboxFailure(line)
+}
+
 // Match the positions and separators that tools use for diagnostics.
 var errorLine = regexp.MustCompile(
 	`(?i:(?:^(?:::)?|: |[0-9]:)(?:fatal(?: error)?|error|panic)(?:\[[^\]]+\]|[ \t]+TS[0-9]+)?:)` +

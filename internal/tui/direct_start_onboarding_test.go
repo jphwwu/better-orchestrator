@@ -35,7 +35,7 @@ func TestEmptyProfileShowsBothStartPathsAndPreviewWarning(t *testing.T) {
 				}
 			}
 			warning := strings.Index(view, "Codex can also read files")
-			example := strings.Index(view, "better-orchestrator start --preview")
+			example := strings.Index(view, "start --preview")
 			if warning < 0 || example < 0 || warning >= example {
 				t.Errorf("the warning must precede the command:\n%s", view)
 			}
@@ -67,4 +67,14 @@ func TestNarrowEmptyProfileScrollsToPrivateSessionHelp(t *testing.T) {
 		m, _ = pressKeyType(m, tea.KeyPgUp)
 	}
 	find(t, m, "Direct CLI")
+}
+
+func TestPreviewNamesTheRunningExecutableOutsidePath(t *testing.T) {
+	m := startModel(t.Context(), "", nil)
+	m.executable = "/a local checkout/bin/better-orchestrator"
+	view := strings.Join(m.setupLines(100), "\n")
+	if !strings.Contains(view, "BO_BIN='/a local checkout/bin/better-orchestrator'") ||
+		!strings.Contains(view, `"$BO_BIN" start --preview`) {
+		t.Errorf("cannot run the preview outside PATH:\n%s", view)
+	}
 }
