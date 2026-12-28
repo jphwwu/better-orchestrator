@@ -1,12 +1,14 @@
 package integration
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -27,7 +29,7 @@ type wipCrash struct {
 // service after the Git broker moved the branch to the WIP commit, and before
 // it recorded that commit. A pipe in the place of the record's staging file
 // holds the service at that point. The cancel's answer is lost.
-func crashBeforeTheWIPIsRecorded(t *testing.T, h *harness) wipCrash {
+func crashBeforeTheWIPIsRecorded(t *testing.T, h *harness, edit func(workerCheckout)) wipCrash {
 	t.Helper()
 	base := commitInitialFile(h)
 	gitInCheckout(h, h.repo, "config", "user.name", "Fixture")
@@ -39,6 +41,9 @@ func crashBeforeTheWIPIsRecorded(t *testing.T, h *harness) wipCrash {
 		return cliJSON[testRequest](h, "status", receipt.RequestID).Reply == partialReply
 	})
 	writeTestFile(t, filepath.Join(tree.Path, "wip.txt"), "partial")
+	if edit != nil {
+		edit(tree)
+	}
 
 	gate := filepath.Join(tree.GitDir, wipRecordStagingFile)
 	if err := syscall.Mkfifo(gate, 0600); err != nil {
@@ -58,9 +63,7 @@ func crashBeforeTheWIPIsRecorded(t *testing.T, h *harness) wipCrash {
 	return wipCrash{receipt: receipt, tree: tree, base: base, wip: gitInCheckout(h, tree.Path, "rev-parse", "HEAD")}
 }
 
-// assertWorkSavedOnce checks that the one WIP commit on the base holds the
-// partial work and nothing is left beside it.
-func (c wipCrash) assertWorkSavedOnce(t *testing.T, h *harness) {
+func (c wipCrash) assertOnlyCommit(t *testing.T, h *harness) {
 	t.Helper()
 	if count := gitInCheckout(h, c.tree.Path, "rev-list", "--count", c.base+"..HEAD"); count != "1" {
 		t.Fatalf("commits since the base = %s, want the WIP commit alone", count)
@@ -68,6 +71,11 @@ func (c wipCrash) assertWorkSavedOnce(t *testing.T, h *harness) {
 	if head := gitInCheckout(h, c.tree.Path, "rev-parse", "HEAD"); head != c.wip {
 		t.Fatalf("HEAD = %s, want the WIP commit %s", head, c.wip)
 	}
+}
+
+func (c wipCrash) assertWorkSavedOnce(t *testing.T, h *harness) {
+	t.Helper()
+	c.assertOnlyCommit(t, h)
 	if files := gitInCheckout(h, c.tree.Path, "diff", "--name-only", c.base, "HEAD"); files != "wip.txt" {
 		t.Fatalf("files of the WIP commit = %q", files)
 	}
@@ -95,7 +103,7 @@ func (c wipCrash) recovery(h *harness) *core.WorktreeRecovery {
 func TestCrashAfterTheWIPBranchUpdateAssignsTheCommitToItsRequest(t *testing.T) {
 	// Only an identified conversation can confirm a delivery.
 	h := inCodexThread(newSessionFixture(t), deliveryOwnerSession)
-	crash := crashBeforeTheWIPIsRecorded(t, h)
+	crash := crashBeforeTheWIPIsRecorded(t, h, nil)
 	h.startService()
 	crash.assertWorkSavedOnce(t, h)
 
@@ -226,7 +234,7 @@ func TestCrashOfAnOlderBuildLeavesTheWIPUnassigned(t *testing.T) {
 	older := withBinary(h, old)
 	shutDown(h)
 	older.startService()
-	crash := crashBeforeTheWIPIsRecorded(t, older)
+	crash := crashBeforeTheWIPIsRecorded(t, older, nil)
 	h.startService()
 	crash.assertWorkSavedOnce(t, h)
 
@@ -242,4 +250,111 @@ func TestCrashOfAnOlderBuildLeavesTheWIPUnassigned(t *testing.T) {
 	}
 	crash.assertWorkSavedOnce(t, h)
 	crash.assertClean(t, h)
+}
+
+// The new file makes even a broker that overlooked the tracked edit move
+// the branch. A verified commit alone would then be a false success.
+func TestWIPWithSameSizeEditSurvivesLostDelivery(t *testing.T) {
+	h := inCodexThread(newSessionFixture(t), deliveryOwnerSession)
+	gitInCheckout(h, h.repo, "config", "core.trustctime", "false")
+	writeTestFile(t, filepath.Join(h.repo, "tax.txt"), "19\n")
+	gitInCheckout(h, h.repo, "add", "tax.txt")
+	crash := crashBeforeTheWIPIsRecorded(t, h, func(tree workerCheckout) {
+		// Record the original contents and the edit in the same simulated tick.
+		tick := time.Unix(1700000000, 123456789)
+		pin := func(path string) {
+			if err := os.Chtimes(path, tick, tick); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file := filepath.Join(tree.Path, "tax.txt")
+		pin(file)
+		gitInCheckout(h, tree.Path, "add", "tax.txt")
+		pin(filepath.Join(tree.GitDir, "index"))
+		writeTestFile(t, file, "21\n")
+		pin(file)
+	})
+	assertSaved := func() {
+		t.Helper()
+		crash.assertOnlyCommit(t, h)
+		if got := gitInCheckout(h, crash.tree.Path, "show", "HEAD:tax.txt"); got != "21" {
+			t.Fatalf("WIP contains tax %q, want 21", got)
+		}
+		if got := gitInCheckout(h, crash.tree.Path, "diff", "--name-only", crash.base, "HEAD"); got != "tax.txt\nwip.txt" {
+			t.Fatalf("WIP files = %q", got)
+		}
+	}
+	assertSaved()
+	h.startService()
+	pollUntil(t, func() bool { return crash.recovery(h).WIPEvidence == "verified" })
+	id := crash.receipt.RequestID
+	// Leave the first reply in the pipe. Wait for the service to issue its
+	// ack ID, then lose another reply and let MCP read before the first CLI.
+	first := h.command("wait", id)
+	output, err := first.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if first.ProcessState == nil {
+			_ = first.Process.Kill()
+			_ = first.Wait()
+		}
+	}()
+	pollUntil(t, func() bool {
+		records, _ := filepath.Glob(filepath.Join(h.stateDir, "delivery-bundles", "ack_*.json"))
+		return len(records) == 1
+	})
+	loseTargetedDelivery(t, h, "wait", id)
+	t.Run("older client cannot consume the result", func(t *testing.T) {
+		other := withBinary(h, olderBinary(t))
+		other.t = t
+		refused := waitAny(other)
+		requireOlderClientRefused(t, refused.err != nil, string(refused.output))
+	})
+
+	mcp := connectMCP(h)
+	args := map[string]any{"request_id": id}
+	second := mcpJSON[core.CoordinatorRequest](h, mcp, "wait_for_reply", args)
+	var late core.CoordinatorRequest
+	if err := json.NewDecoder(output).Decode(&late); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range []core.CoordinatorRequest{late, second} {
+		if result.RequestID != id || result.Status != "interrupted" || !result.Incomplete || result.WIPCommit != "" ||
+			result.AckID == "" || result.AckID != second.AckID {
+			t.Fatalf("unexpected delivery: %+v", result)
+		}
+	}
+	for _, changes := range []core.RequestChanges{
+		cliJSON[core.RequestChanges](h, "changes", id),
+		mcpJSON[core.RequestChanges](h, mcp, "request_changes", args),
+	} {
+		if changes.RequestID != id || changes.RequestStatus != "interrupted" || changes.Acceptance.Ready {
+			t.Fatalf("interrupted request reported as successful: %s, %+v", changes.RequestStatus, changes.Acceptance)
+		}
+		r := changes.Worktree.Recovery
+		if r == nil || r.WIPCommit != crash.wip || r.Head != crash.wip || r.WIPEvidence != "verified" || r.WIPState != "at_head" {
+			t.Fatalf("wrong WIP evidence: %+v", r)
+		}
+	}
+	assertSaved()
+	shutDown(h)
+	h.startService()
+	again := cliJSON[core.CoordinatorRequest](h, "wait", id)
+	if again.AckID != late.AckID || again.Status != "interrupted" {
+		t.Fatalf("unconfirmed result after restart: %+v", again)
+	}
+	cliJSON[core.DeliveryAck](h, "ack", late.AckID)
+	assertSaved()
+	crash.assertClean(t, h)
+	if got := gitInCheckout(h, crash.tree.Path, "show", ":tax.txt"); got != "21" {
+		t.Fatalf("recovered index contains tax %q, want 21", got)
+	}
 }
