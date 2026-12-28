@@ -19,7 +19,7 @@ import (
 
 // Hash the raw checkout bytes, including executable modes and symlink targets.
 // Applying Git clean filters here could hide differences between tested files.
-func checkoutContentTree(ctx context.Context, root *os.Root, objectIDLength int, status, index []string, gitlinks map[string]string) (string, error) {
+func checkoutContentTree(ctx context.Context, root *os.Root, objectIDLength int, status, index []string, gitlinks map[string]checkoutGitlink) (treeID, problem string) {
 	newHash := sha1.New
 	if objectIDLength == sha256.Size*2 {
 		newHash = sha256.New
@@ -29,14 +29,18 @@ func checkoutContentTree(ctx context.Context, root *os.Root, objectIDLength int,
 	for _, entry := range index {
 		meta, path, ok := strings.Cut(entry, "\t")
 		if !ok || !strings.HasPrefix(meta, "H ") || !strings.HasSuffix(meta, " 0") {
-			return "", errors.New("cannot verify a checkout with unchecked or unmerged entries")
+			return "", "cannot verify a checkout with unchecked or unmerged index entries"
 		}
 		node := tree.add(path)
 		if strings.HasPrefix(meta, "H 160000 ") {
-			if gitlinks[path] == "" {
-				return "", fmt.Errorf("cannot represent submodule %q by its commit", path)
+			link := gitlinks[path]
+			if link.problem != "" {
+				return "", link.problem
 			}
-			node.gitlink = gitlinks[path]
+			if link.commit == "" {
+				return "", "cannot represent a submodule by its commit"
+			}
+			node.gitlink = link.commit
 		}
 	}
 	for _, entry := range status {
@@ -45,8 +49,25 @@ func checkoutContentTree(ctx context.Context, root *os.Root, objectIDLength int,
 		}
 	}
 
-	id, err := tree.objectID(ctx, root, ".", newHash)
-	return hex.EncodeToString(id), err
+	id, problem := tree.objectID(ctx, root, ".", newHash)
+	return hex.EncodeToString(id), problem
+}
+
+// These messages are persisted and sent to coordinators. Keep raw errors
+// (including filesystem paths and any credentials in names) out of them.
+func treeReadProblem(operation string, err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "checkout tree calculation timed out"
+	case errors.Is(err, context.Canceled):
+		return "checkout tree calculation was canceled"
+	case errors.Is(err, os.ErrPermission):
+		return operation + ": permission denied"
+	case errors.Is(err, os.ErrNotExist):
+		return operation + ": entry disappeared"
+	default:
+		return operation
+	}
 }
 
 type checkoutPath struct {
@@ -74,17 +95,17 @@ type contentEntry struct {
 	id   []byte
 }
 
-func (p *checkoutPath) objectID(ctx context.Context, root *os.Root, dir string, newHash func() hash.Hash) ([]byte, error) {
+func (p *checkoutPath) objectID(ctx context.Context, root *os.Root, dir string, newHash func() hash.Hash) ([]byte, string) {
 	entries := make(map[string]contentEntry, len(p.children))
 	for name, child := range p.children {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, treeReadProblem("cannot hash checkout tree", err)
 		}
 		path := filepath.Join(dir, name)
 		if child.gitlink != "" {
 			id, err := hex.DecodeString(child.gitlink)
 			if err != nil {
-				return nil, err
+				return nil, "invalid submodule commit ID"
 			}
 			entries[name] = contentEntry{mode: "160000", id: id}
 			continue
@@ -94,28 +115,28 @@ func (p *checkoutPath) objectID(ctx context.Context, root *os.Root, dir string, 
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, treeReadProblem("cannot inspect checkout entry", err)
 		}
 
 		if info.IsDir() {
-			id, err := child.objectID(ctx, root, path, newHash)
-			if err != nil {
-				return nil, err
+			id, problem := child.objectID(ctx, root, path, newHash)
+			if problem != "" {
+				return nil, problem
 			}
 			if id != nil {
 				// Git sorts directory names as if they end in a slash.
 				entries[name+"/"] = contentEntry{mode: "40000", id: id}
 			}
 		} else if child.listed {
-			entry, err := checkoutBlob(ctx, root, path, info, newHash)
-			if err != nil {
-				return nil, err
+			entry, problem := checkoutBlob(ctx, root, path, info, newHash)
+			if problem != "" {
+				return nil, problem
 			}
 			entries[name] = entry
 		}
 	}
 	if len(entries) == 0 && dir != "." {
-		return nil, nil
+		return nil, ""
 	}
 
 	var contents bytes.Buffer
@@ -128,40 +149,40 @@ func (p *checkoutPath) objectID(ctx context.Context, root *os.Root, dir string, 
 	digest := newHash()
 	fmt.Fprintf(digest, "tree %d\x00", contents.Len())
 	digest.Write(contents.Bytes())
-	return digest.Sum(nil), nil
+	return digest.Sum(nil), ""
 }
 
-func checkoutBlob(ctx context.Context, root *os.Root, path string, info os.FileInfo, newHash func() hash.Hash) (contentEntry, error) {
+func checkoutBlob(ctx context.Context, root *os.Root, path string, info os.FileInfo, newHash func() hash.Hash) (contentEntry, string) {
 	digest := newHash()
 	if info.Mode()&os.ModeSymlink != 0 {
 		target, err := root.Readlink(path)
 		if err != nil {
-			return contentEntry{}, err
+			return contentEntry{}, treeReadProblem("cannot read checkout symlink", err)
 		}
 		fmt.Fprintf(digest, "blob %d\x00%s", len(target), target)
-		return contentEntry{mode: "120000", id: digest.Sum(nil)}, nil
+		return contentEntry{mode: "120000", id: digest.Sum(nil)}, ""
 	}
 	if !info.Mode().IsRegular() {
-		return contentEntry{}, fmt.Errorf("cannot hash non-regular file %q", path)
+		return contentEntry{}, "cannot hash a non-regular file"
 	}
 
 	file, err := openRevisionFile(root, path, info)
 	if err != nil {
-		return contentEntry{}, err
+		return contentEntry{}, treeReadProblem("cannot open checkout file", err)
 	}
 	defer file.Close()
 
 	fmt.Fprintf(digest, "blob %d\x00", info.Size())
 	n, err := io.Copy(digest, revisionReader{ctx, file})
 	if err != nil {
-		return contentEntry{}, err
+		return contentEntry{}, treeReadProblem("cannot hash checkout file", err)
 	}
 	if n != info.Size() {
-		return contentEntry{}, fmt.Errorf("file changed while hashing %q", path)
+		return contentEntry{}, "file changed while hashing"
 	}
 	mode := "100644"
 	if info.Mode()&0100 != 0 {
 		mode = "100755"
 	}
-	return contentEntry{mode: mode, id: digest.Sum(nil)}, nil
+	return contentEntry{mode: mode, id: digest.Sum(nil)}, ""
 }

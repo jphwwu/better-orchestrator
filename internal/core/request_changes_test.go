@@ -46,10 +46,15 @@ type changesFixture struct {
 
 func startChangesFixture(t *testing.T) (*changesFixture, *Worktree) {
 	t.Helper()
+	return startChangesInRepository(t, initStartupTestRepository(t))
+}
+
+func startChangesInRepository(t *testing.T, repository string) (*changesFixture, *Worktree) {
+	t.Helper()
 	backend := changesBackend{started: make(chan worker.Request), finish: make(chan struct{})}
 	f := &changesFixture{service: newStartupTestService(t, t.TempDir(), startupTestBackend{}), started: backend.started, finish: backend.finish}
 	f.service.backends.Register(worker.Codex, backend)
-	receipt, err := f.service.Start(StartInput{Repository: initStartupTestRepository(t), Role: writing, Task: "Run tests", WorkerOwner: WorkerOwner{OwnerID: "owner"}})
+	receipt, err := f.service.Start(StartInput{Repository: repository, Role: writing, Task: "Run tests", WorkerOwner: WorkerOwner{OwnerID: "owner"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,5 +379,33 @@ func TestRequestChangesVerifyAnEmptyUninitializedSubmodule(t *testing.T) {
 	changes = inspectChanges(t, f.service, result.RequestID, false)
 	if changes.FinishMatch != "unverified" {
 		t.Fatalf("nonempty uninitialized submodule: finish %s", changes.FinishMatch)
+	}
+}
+
+func TestChangesExplainAnUncheckedIndexWithoutLeakingPaths(t *testing.T) {
+	t.Parallel()
+	f, tree := startChangesFixture(t)
+	const name = "token=fixture-secret"
+	if err := os.WriteFile(filepath.Join(tree.Path, name), []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitFixture(t, tree.Path, "add", name)
+	gitFixture(t, tree.Path, "update-index", "--skip-worktree", name)
+	result := finishChangesFixture(t, f)
+	changes := inspectChanges(t, f.service, result.RequestID, true)
+	if changes.FinishMatch != "unverified" {
+		t.Fatalf("unchecked entry: finish %s", changes.FinishMatch)
+	}
+	for _, revision := range []RequestRevision{changes.FinishedRevision, changes.Worktree.Revision} {
+		if !revision.TreeUnavailable || !strings.Contains(revision.TreeError, "unchecked") ||
+			strings.Contains(revision.TreeError, tree.Path) || strings.Contains(revision.TreeError, "fixture-secret") {
+			t.Errorf("unsafe or missing tree diagnostic: %+v", revision)
+		}
+	}
+	gitFixture(t, tree.Path, "update-index", "--no-skip-worktree", name)
+	changes = inspectChanges(t, f.service, result.RequestID, true)
+	if changes.FinishMatch != "unverified" || changes.FinishedRevision.TreeError == "" ||
+		changes.Worktree.Revision.TreeError != "" || changes.Worktree.Revision.Tree == "" {
+		t.Errorf("repair changed the historical result: %+v", changes)
 	}
 }

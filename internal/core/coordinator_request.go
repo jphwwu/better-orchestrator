@@ -15,6 +15,7 @@ type CoordinatorRequest struct {
 	RequestWorkerStatus
 	WorkerID             string   `json:"worker_id"`
 	RequestID            string   `json:"request_id"`
+	SubmoduleWarning     string   `json:"submodule_warning,omitempty"`
 	IgnoredProfileFields []string `json:"ignored_profile_fields,omitempty"`
 	Task                 string   `json:"task"`
 	// CredentialSources says which credential values filtering could not
@@ -173,6 +174,7 @@ func (s RequestStatus) coordinatorResult(includeToolGroups, bundled bool) Coordi
 		RequestWorkerStatus:  s.RequestWorkerStatus,
 		WorkerID:             r.WorkerID,
 		RequestID:            r.RequestID,
+		SubmoduleWarning:     r.Revision.submoduleWarning(s.Role),
 		IgnoredProfileFields: r.IgnoredProfileFields,
 		CredentialSources:    s.CredentialSources,
 		Task:                 r.Task,

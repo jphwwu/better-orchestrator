@@ -336,6 +336,9 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 			"Complete the review and reply directly in your current permission mode, including plan mode. " +
 			"Do not invoke Bash or Git, write a plan or other files, or request a permission mode change.\n\n"
 	}
+	if warning := request.request.Revision.submoduleWarning(snapshot.Role); warning != "" {
+		reviewInstructions += warning + "\n\n"
+	}
 	req := worker.Request{
 		WorkerID:       snapshot.ID,
 		RequestID:      request.request.RequestID,

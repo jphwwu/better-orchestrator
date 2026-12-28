@@ -1,6 +1,6 @@
 # Cheat sheet
 
-For the first tour see [getting started](getting-started.md). A [worker](../GLOSSARY.md#roles) is a local coding agent; the terminal user interface (TUI) is the screen where you supervise it. Keys apply on the main screen unless a dialog is open. On macOS `Ctrl` is shown as `⌃`.
+For the first tour see [getting started](getting-started.md). A [worker](../GLOSSARY.md#roles) is a local coding agent; the terminal user interface (TUI) is the screen where you supervise it. Keys apply on the main screen unless a dialog is open. On macOS the key help shows `Ctrl` as `⌃` and `Alt` as `⌥` (Option). The screenshot below shows the older `Alt+` labels.
 
 ![The TUI's All keys screen, opened with the question mark key](images/keys.png)
 
@@ -27,6 +27,7 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `Ctrl+R` | Retry a failed request; in the model picker of a working worker, restart its request now (after a confirmation). |
 | `Ctrl+E` | Show worker details. |
 | `Ctrl+L` | Toggle the Inbox. |
+| `Alt+R` (`⌥R` on macOS) | In the Inbox, inspect the selected worker’s question, approval or unread result. If your terminal does not send Option as Meta, click **Inspect selected**. |
 | `Ctrl+F` | In the Inbox, list all workers or only the active & unread ones: running, awaiting a decision, or with an unread result. |
 | `Ctrl+U` | Scroll up. On the main screen with a typed message and the worker details closed, it deletes all text before the cursor instead (Command+Backspace sends it in most Mac terminals); in the Inbox it always scrolls. |
 | `Alt+Backspace` | Delete the word before the cursor (Option+Backspace on a Mac). |

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,6 +40,42 @@ func TestStartupNotationFollowsTheProcessOperatingSystem(t *testing.T) {
 	}
 	if got := notationFor("linux").ctrl("K"); got != "Ctrl+K" {
 		t.Fatalf("Linux notation = %q", got)
+	}
+}
+
+func TestInspectSelectedShortcutMatchesInboxFooterAndHelp(t *testing.T) {
+	for goos, key := range map[string]string{"darwin": "⌥R", "linux": "Alt+R"} {
+		for _, width := range []int{50, 80, 150} {
+			m := pendingApproval(platformModel(width, 24, goos))
+			m.inboxOpen = true
+			x, y := find(t, m, key+" inspect selected")
+			if next := click(m, x, y); next.review == nil || next.review.requestID != "r2" {
+				t.Fatalf("%s at %d columns: clicking %s did not open the selected approval", goos, width, key)
+			}
+
+			m.openHelp()
+			if text := strings.Join(screen(m), "\n"); !helpShows(text, key, "Inspect a question") {
+				t.Errorf("%s at %d columns: key help lacks %q for the selected worker:\n%s", goos, width, key, text)
+			}
+		}
+	}
+}
+
+func TestOtherAltShortcutsInKeyHelpFollowThePlatform(t *testing.T) {
+	for goos, keys := range map[string][]string{
+		"darwin": {"⌥X", "⌥D", "⌃B/⌥I", "⌃S/⌥N", "⌥Backspace", "⌥↑/⌥↓", "⌥Enter", "⌥H"},
+		"linux":  {"Alt+X", "Alt+D", "Ctrl+B/Alt+I", "Ctrl+S/Alt+N", "Alt+Backspace", "Alt+↑/Alt+↓", "Alt+Enter", "Alt+H"},
+	} {
+		for _, width := range []int{50, 80, 150} {
+			m := platformModel(width, 24, goos)
+			m.openHelp()
+			shown := strings.Fields(readableHelp(m))
+			for _, key := range keys {
+				if !slices.Contains(shown, key) {
+					t.Errorf("%s at %d columns: key help lacks %q", goos, width, key)
+				}
+			}
+		}
 	}
 }
 
