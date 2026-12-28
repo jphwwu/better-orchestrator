@@ -408,7 +408,7 @@ func mergedAcceptance(t *testing.T, worker Worker) worktreeRemoval {
 		t.Fatal(err)
 	}
 
-	return worktreeRemoval{Worktree: *tree, Accepted: &removalAcceptance{
+	return worktreeRemoval{Worktree: *tree, Checked: true, Accepted: &removalAcceptance{
 		Operation: "op-crashed", Authority: removalByClose, Head: tip, Token: "accepted-token",
 		BranchTip: tip, BranchEvidence: evidence, DeleteBranch: true,
 		Integrated: closeGit(t, worker.Repository, "rev-parse", "refs/remotes/origin/main"),

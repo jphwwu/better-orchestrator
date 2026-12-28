@@ -276,7 +276,9 @@ func SessionsForReport() ([]SessionInfo, int, error) {
 
 // UserClientFor connects to the TUI socket of a listed session.
 func UserClientFor(session SessionInfo) *Client {
-	return clientForDirectory(session.StateDir, user)
+	client := clientForDirectory(session.StateDir, user)
+	client.privateSession = session.ID != "" && !session.Shared
+	return client
 }
 
 // ServicePIDPath is the file in the state directory dir that holds the shared

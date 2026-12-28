@@ -42,7 +42,7 @@ func acceptedRecord(t *testing.T, worker Worker, authority string, deleteBranch 
 		t.Fatal(err)
 	}
 
-	return worktreeRemoval{Worktree: *tree, Accepted: &removalAcceptance{
+	return worktreeRemoval{Worktree: *tree, Checked: true, Accepted: &removalAcceptance{
 		Operation: "op-crashed", Authority: authority, Head: tree.BaseCommit, Token: "accepted-token",
 		BranchTip: tree.BaseCommit, BranchEvidence: evidence, DeleteBranch: deleteBranch,
 	}}

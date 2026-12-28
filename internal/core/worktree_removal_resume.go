@@ -293,7 +293,7 @@ func (s *Service) checkMergedUnchanged(ctx context.Context, review cleanupReview
 	if blocker != "" {
 		return errors.New(blocker)
 	}
-	if err := verifyWorktree(ctx, tree, review.worker.ID); err != nil {
+	if err := verifyCleanupWorktree(ctx, tree, review.worker.ID); err != nil {
 		return err
 	}
 	ref, err := symbolicHead(ctx, tree.Path)
@@ -337,6 +337,9 @@ func (s *Service) checkMergedUnchanged(ctx context.Context, review cleanupReview
 // finishRemovalBranch runs the branch step of an accepted removal and records
 // its outcome, as long as operation still owns the record.
 func (s *Service) finishRemovalBranch(ctx context.Context, worker Worker, removal worktreeRemoval) {
+	if !removal.Checked || removal.Failed {
+		return
+	}
 	tree := worker.Worktree
 	removed, kept, err := removeAcceptedBranch(ctx, worker.Repository, tree, removal.Accepted)
 	switch {
@@ -459,6 +462,8 @@ func removalPhase(worker Worker, removal *worktreeRemoval) (removalPhaseKind, st
 		switch {
 		case removal.BranchKept != "":
 			return removalComplete, "Branch " + tree.Branch + " was kept: " + removal.BranchKept + "."
+		case !removal.Checked && (!removal.Removed || removal.Accepted.DeleteBranch && !removal.BranchRemoved):
+			return removalHeld, "No final check was recorded for this removal. The branch is kept. Inspect its commits and Git registration before any manual cleanup."
 		case removal.Accepted.DeleteBranch && !removal.BranchRemoved:
 			return removalBranchPending, "The worktree is gone; deleting branch " + tree.Branch + " is still open and is retried at the next service start."
 		}
