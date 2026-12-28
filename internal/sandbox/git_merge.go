@@ -3,7 +3,6 @@ package sandbox
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -153,7 +152,9 @@ func publishMergeIndex(index, lockPath string) error {
 		return err
 	}
 	defer staged.Close()
-	if err := replaceMergeFile(index, staged); err != nil {
+	if err := replaceMergeFile(index, func(file *os.File) error {
+		return copyGitIndex(file, staged)
+	}); err != nil {
 		return fmt.Errorf("publish the merge index: %w", err)
 	}
 	return nil
@@ -163,8 +164,14 @@ func (b *gitBroker) recordMerge(ours, theirs, recoveryPaths string, needsRecover
 	// Write MERGE_HEAD last. The worker cannot create or change these
 	// files. From this point ordinary git status describes a real merge.
 	dir := b.metadata.GitDir
+	write := func(name, contents string) error {
+		return replaceMergeFile(filepath.Join(dir, name), func(file *os.File) error {
+			_, err := file.WriteString(contents)
+			return err
+		})
+	}
 	if needsRecovery {
-		if err := replaceMergeFile(filepath.Join(dir, mergeRecoveryFile), strings.NewReader(recoveryPaths)); err != nil {
+		if err := write(mergeRecoveryFile, recoveryPaths); err != nil {
 			return err
 		}
 	} else if err := os.Remove(filepath.Join(dir, mergeRecoveryFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -176,7 +183,7 @@ func (b *gitBroker) recordMerge(ours, theirs, recoveryPaths string, needsRecover
 		{"MERGE_MODE", "no-ff"},
 		{"MERGE_HEAD", theirs + "\n"},
 	} {
-		if err := replaceMergeFile(filepath.Join(dir, file.name), strings.NewReader(file.contents)); err != nil {
+		if err := write(file.name, file.contents); err != nil {
 			return err
 		}
 	}
@@ -209,13 +216,13 @@ func (b *gitBroker) commitID(ref string) (string, error) {
 }
 
 // Replace an existing stale file atomically without following links.
-func replaceMergeFile(path string, contents io.Reader) error {
+func replaceMergeFile(path string, write func(*os.File) error) error {
 	file, err := os.CreateTemp(filepath.Dir(path), "better-orchestrator-merge-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	_, err = io.Copy(file, contents)
+	err = write(file)
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
