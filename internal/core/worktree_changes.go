@@ -167,10 +167,11 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, opt
 		return err
 	}
 
-	env, err := reviewGitEnvironment(ctx, tree.Path)
+	env, release, err := reviewDiffEnvironment(ctx, tree.Path)
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	var pathspecs []string
 	if options.review != nil {

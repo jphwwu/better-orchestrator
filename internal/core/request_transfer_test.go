@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRequestAcceptanceRequiresReproducibleContent(t *testing.T) {
@@ -66,6 +67,15 @@ func TestRequestAcceptanceRequiresReproducibleContent(t *testing.T) {
 			objects := git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
 			refs := git("show-ref")
 			index := filepath.Join(git("rev-parse", "--absolute-git-dir"), "index")
+			if tc.visible && tc.hiddenMode {
+				// Force stale stat data for the unchanged script bytes. Git
+				// may otherwise refresh the index while displaying the diff.
+				git("config", "diff.autoRefreshIndex", "true")
+				old := time.Unix(1600000000, 0)
+				if err := os.Chtimes(filepath.Join(f.checkout, "launch.sh"), old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
 			before, err := os.ReadFile(index)
 			if err != nil {
 				t.Fatal(err)
@@ -90,6 +100,9 @@ func TestRequestAcceptanceRequiresReproducibleContent(t *testing.T) {
 				if strings.Contains(c.Worktree.Unstaged.Patch, "+visible") != (patch && tc.visible) || strings.Contains(c.Worktree.Staged.Patch, "+staged") != (patch && tc.staged) {
 					t.Errorf("patch=%t: unexpected preview", patch)
 				}
+			}
+			if tc.visible && tc.hiddenMode && git("config", "--get", "diff.autoRefreshIndex") != "true" {
+				t.Fatal("inspection changed the repository's refresh policy")
 			}
 			after, err := os.ReadFile(index)
 			if err != nil || string(before) != string(after) {
