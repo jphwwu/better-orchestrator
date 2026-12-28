@@ -51,6 +51,13 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 		}
 	}
 	ended := holder != nil && !holder.Reusable()
+	_, ending := holder.(*endingHolder)
+	if ended && !ending {
+		// A queued request can see a disconnected runtime before its
+		// idle loop closes it. Close can reveal an unresolved ownership
+		// check, so the final sweep must see the closed handle.
+		holder.Close()
+	}
 	if holder != nil && (unconfirmed || ended) {
 		if err := holder.EndWorkerProcesses(); err != nil {
 			return heldWorktreeError(err)
@@ -70,7 +77,6 @@ func (s *Service) settleWorktree(ctx context.Context, run *workerRun, request *r
 		run.unconfirmed = false
 		// An ender-only session holds the worktree only while its previous
 		// process sweep is unconfirmed, even if the session can be reused.
-		_, ending := holder.(*endingHolder)
 		if ended || ending {
 			run.holder = nil
 		}

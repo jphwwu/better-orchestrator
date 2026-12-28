@@ -734,3 +734,57 @@ func TestEnderOnlySessionWithConfirmedEndHoldsNothing(t *testing.T) {
 		t.Errorf("holder set = %v, %v; want none after a confirmed end", held, err)
 	}
 }
+
+// A disconnected adapter no longer accepts requests. Only Close checks
+// whether its own helpers, spared by the turn sweep, have exited.
+type disconnectedWriter struct {
+	endingSession
+	disconnected atomic.Bool
+}
+
+func (s *disconnectedWriter) Reusable() bool {
+	return !s.disconnected.Load() && s.endingSession.Reusable()
+}
+
+type disconnectingBackend struct {
+	holdingBackend
+	first *disconnectedWriter
+}
+
+func (b disconnectingBackend) Run(current worker.Session, req worker.Request) (worker.Session, string, error) {
+	session, reply, err := b.holdingBackend.Run(current, req)
+	if b.runs.Load() == 1 {
+		session = b.first
+	}
+	return session, reply, err
+}
+
+func TestQueuedRequestWaitsForReleaseOfDisconnectedWriter(t *testing.T) {
+	f := newHoldFixture(t, false)
+	session := &disconnectedWriter{endingSession: endingSession{ended: new(atomic.Bool), held: f.backend.held}}
+	t.Cleanup(session.Close)
+	f.service.backends.Register(worker.OpenCode, disconnectingBackend{f.backend, session})
+	f.backend.held.Store(true)
+	previous := afterRequestTaken
+	t.Cleanup(func() { afterRequestTaken = previous })
+	afterRequestTaken = func(*workerRun, *requestRun) {
+		if f.backend.runs.Load() == 1 {
+			// Disconnect after the worker wakes, before the queued request's
+			// first worktree check and before PrepareSessionForRequest.
+			session.disconnected.Store(true)
+		}
+	}
+	first := f.startWriter(t)
+	if status := f.wait(t, first.RequestID); status.Status != completed {
+		t.Fatalf("first request = %s %q", status.Status, status.Error)
+	}
+	f.assertHeld(t, first, f.worktree(t, first.WorkerID), 1)
+	f.backend.held.Store(false)
+	next, err := f.service.Submit(SubmitInput{WorkerID: first.WorkerID, Task: "Go on."}, Coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := f.wait(t, next.RequestID); status.Status != completed || f.backend.runs.Load() != 2 {
+		t.Fatalf("retry after release = %s %q, runs = %d", status.Status, status.Error, f.backend.runs.Load())
+	}
+}
