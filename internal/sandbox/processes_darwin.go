@@ -125,13 +125,19 @@ func (m ProcessMarker) EndProcesses(keep map[int]bool) (int, error) {
 
 func (m ProcessMarker) matcher() func(pid int) bool {
 	return func(pid int) bool {
-		writable, protected := C.CString(m.writable), C.CString(m.protected)
-		defer C.free(unsafe.Pointer(writable))
-		defer C.free(unsafe.Pointer(protected))
-
 		id := C.pid_t(pid)
-		return C.sandboxed(id) == 1 && C.may_write(id, writable) == 0 && C.may_write(id, protected) != 0
+		return C.sandboxed(id) == 1 && m.matchesWriteAccess(func(path string) int {
+			name := C.CString(path)
+			defer C.free(unsafe.Pointer(name))
+			return int(C.may_write(id, name))
+		})
 	}
+}
+
+func (m ProcessMarker) matchesWriteAccess(check func(string) int) bool {
+	// sandbox_check returns 1 for denial. A failed query cannot establish
+	// that a process belongs to this worker.
+	return check(m.writable) == 0 && check(m.protected) == 1
 }
 
 // Descendants returns the processes below root in the process tree.

@@ -641,3 +641,31 @@ func TestProcessThatCannotBeStoppedIsReported(t *testing.T) {
 		})
 	}
 }
+
+func TestProcessMarkerRequiresExplicitDenial(t *testing.T) {
+	marker := ProcessMarker{writable: "worker", protected: "control"}
+	for _, tc := range []struct {
+		name      string
+		writable  int
+		protected int
+		want      []syscall.Signal
+	}{
+		{"worker only", 0, 1, []syscall.Signal{syscall.SIGSTOP, syscall.SIGKILL}},
+		{"both writable", 0, 0, nil},
+		{"both denied", 1, 1, nil},
+		{"worker query failed", -1, 1, nil},
+		{"control query failed", 0, -1, nil},
+		{"unknown control result", 0, 2, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signals := fakeProcess(t, false, func(int) (int64, bool, error) { return 5, false, nil }, nil)
+			access := map[string]int{"worker": tc.writable, "control": tc.protected}
+			_, err := endProcesses(func(int, map[int]int) bool {
+				return marker.matchesWriteAccess(func(path string) int { return access[path] })
+			}, false)
+			if err != nil || !slices.Equal(*signals, tc.want) {
+				t.Fatalf("signals = %v, error = %v, want %v", *signals, err, tc.want)
+			}
+		})
+	}
+}
