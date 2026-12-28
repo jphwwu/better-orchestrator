@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -19,7 +20,8 @@ type mountWarnings map[string]mountPair
 
 var (
 	errDirectoryBusy    = errors.New("lsof reported possible use of the private directory; close open files or leave the directory and let cleanup retry")
-	errListingUncertain = errors.New("could not rule out open files; check access to the recorded directory with lsof +D and let cleanup retry")
+	errTargetAccess     = errors.New("cannot verify the recorded directory; check its identity and read access before cleanup retries")
+	errListingUncertain = errors.New("inconclusive open file check; inspect the local lsof +D output and let cleanup retry")
 )
 
 var checkTemporaryAccess = func(ctx context.Context, path string) error {
@@ -38,10 +40,26 @@ var checkTemporaryAccess = func(ctx context.Context, path string) error {
 func checkListing(ctx context.Context, path string, command *exec.Cmd, warnings func(string) mountWarnings) error {
 	id, err := identify(path)
 	if err != nil {
-		return errListingUncertain
+		return errTargetAccess
 	}
 	before := warnings(path)
-	hits, diagnostics, err := readListing(ctx, command)
+	targetErrors := []string{
+		"lsof: WARNING: can't opendir(" + path + "): Permission denied\n",
+		"lsof: WARNING: can't opendir(" + path + "): Operation not permitted\n",
+		"lsof: WARNING: can't stat(" + path + "): Permission denied\n",
+		"lsof: WARNING: can't stat(" + path + "): No such file or directory\n",
+		"lsof: WARNING: not a directory: " + path + "\n",
+	}
+	// A target access failure can follow the mount warning. Neither it
+	// nor any unfamiliar output can authorize cleanup.
+	var mountLimit, targetLimit int
+	for message := range before {
+		mountLimit = max(mountLimit, len(message))
+	}
+	for _, message := range targetErrors {
+		targetLimit = max(targetLimit, len(message))
+	}
+	hits, diagnostics, err := readListing(ctx, command, mountLimit+targetLimit)
 	if interrupted := ctx.Err(); interrupted != nil {
 		return fmt.Errorf("open file check interrupted; let cleanup retry: %w", interrupted)
 	}
@@ -53,9 +71,16 @@ func checkListing(ctx context.Context, path string, command *exec.Cmd, warnings 
 		return errListingUncertain
 	}
 	if current, err := identify(path); err != nil || current != id {
-		return errListingUncertain
+		return errTargetAccess
 	}
 	if diagnostics != "" {
+		for _, message := range targetErrors {
+			if prefix, ok := strings.CutSuffix(diagnostics, message); ok {
+				if _, known := before[prefix]; prefix == "" || known {
+					return errTargetAccess
+				}
+			}
+		}
 		pair, ok := before[diagnostics]
 		current, present := warnings(path)[diagnostics]
 		if !ok || !present || current != pair {
@@ -70,7 +95,7 @@ func checkListing(ctx context.Context, path string, command *exec.Cmd, warnings 
 
 // An ExitError from Cmd.Run can hide a pipe read error. Require EOF on
 // both pipes, even if a child inherits one after the command has exited.
-func readListing(ctx context.Context, command *exec.Cmd) (bool, string, error) {
+func readListing(ctx context.Context, command *exec.Cmd, limit int) (bool, string, error) {
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return false, "", err
@@ -95,7 +120,12 @@ func readListing(ctx context.Context, command *exec.Cmd) (bool, string, error) {
 		hits, readErr = io.Copy(io.Discard, stdout)
 		close(done)
 	}()
-	diagnostics, err := io.ReadAll(stderr)
+	// Retain one byte beyond the longest recognized message so no prefix
+	// can pass for a complete response. Still drain the pipe to EOF.
+	diagnostics, err := io.ReadAll(io.LimitReader(stderr, int64(limit)+1))
+	if err == nil {
+		_, err = io.Copy(io.Discard, stderr)
+	}
 	<-done
 	status := command.Wait()
 	if err != nil || readErr != nil {
