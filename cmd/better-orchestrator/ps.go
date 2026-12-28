@@ -27,8 +27,10 @@ const (
 	psGap = 2
 	// shortIDCells is the length of the short worker ID.
 	shortIDCells = 8
-	// The seven other columns and their gaps need at least 65 cells.
-	maxStateWidth = psWidth - 65
+	// The other columns and their gaps normally need at least 65 cells.
+	// A full warning with a prior interruption can take two more cells.
+	usualStateWidth = psWidth - 65
+	maxStateWidth   = usualStateWidth + 2
 )
 
 // workerRow is one worker's cells in the worker table.
@@ -394,6 +396,7 @@ func psColumns(rows []workerRow) []psColumn {
 	for _, row := range rows {
 		stateMinimum = max(stateMinimum, min(maxStateWidth, row.stateMinimum))
 	}
+	modelMinimum := 10 - max(0, stateMinimum-usualStateWidth)
 	column := func(title string, least, yields int, colored bool, cell func(workerRow) string) psColumn {
 		c := psColumn{title: title, least: least, yields: yields, colored: colored}
 		for _, row := range rows {
@@ -407,7 +410,7 @@ func psColumns(rows []workerRow) []psColumn {
 		column("SHORT ID", shortIDCells, 0, false, func(row workerRow) string { return row.id }),
 		column("NAME", 8, 1, false, func(row workerRow) string { return row.name }),
 		column("RUNTIME", 4, 4, false, func(row workerRow) string { return row.runtime }),
-		column("MODEL", 10, 3, false, func(row workerRow) string { return row.model }),
+		column("MODEL", modelMinimum, 3, false, func(row workerRow) string { return row.model }),
 		column("REPOSITORY", 10, 2, false, func(row workerRow) string { return row.repository }),
 		column("STATE", stateMinimum, 5, true, func(row workerRow) string { return row.state }),
 		column("TIME", 7, 0, false, func(row workerRow) string { return row.elapsed }),

@@ -15,20 +15,27 @@ func TestPSKeepsInterruptionAndCurrentStatusInAFullTable(t *testing.T) {
 	w.Name, w.EffectiveModel, w.Repository = strings.Repeat("W", 60), strings.Repeat("M", 60), strings.Repeat("R", 60)
 	w.LatestRequestID = "latest"
 	w.RequestIDs = []string{"earlier", "latest"}
+	w.Role, w.Commit = "writing", "auto"
 	data.Requests["earlier"] = core.Request{Status: "interrupted"}
 	for _, tc := range []struct {
 		worker, status, want, note string
 	}{
 		{"ready", "interrupted", "ready", "interrupted"},
 		{"ready", "", "ready", "outcome unknown"},
+		{"ready", "completed", "commit unknown", "prior interruption"},
 		{"ready", "completed", "check failed", "prior interruption"},
+		{"ready", "completed", "check skipped", "prior interruption"},
+		{"ready", "completed", "check error", "prior interruption"},
 		{"working", "working", "working", "prior interruption"},
 		{"awaiting approval", "working", "approval", "prior interruption"},
 	} {
 		w.Status = tc.worker
 		r := core.Request{Status: tc.status}
 		if r.Status == "completed" {
-			r.Check = &core.CheckRun{Status: "failed"}
+			r.WorktreeOutcome = "unknown"
+		}
+		if check, ok := strings.CutPrefix(tc.want, "check "); ok {
+			r.Check = &core.CheckRun{Status: check}
 		}
 		data.Requests["latest"] = r
 		var out bytes.Buffer
