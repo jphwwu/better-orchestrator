@@ -208,6 +208,7 @@ func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {
 	flags.StringVar(&input.ConversationLabel, "conversation-label", "", "label of your conversation in the TUI for all its workers (default: the directory name)")
 	flags.StringVar(&input.Base, "base", "", "Git ref a writing worker's worktree starts from (default: the checkout's HEAD)")
 	flags.StringVar(&input.DiffBase, "diff-base", "", "Git ref a read-only worker reviews the checkout against (the diff to HEAD, uncommitted changes and commit log become files it can read)")
+	flags.BoolVar(&input.DiffCommitFiles, "diff-commit-files", false, "with --diff-base, list the changed paths under each commit in commits.txt, respecting --diff-paths")
 	flags.Func("diff-paths", "Git pathspec that narrows the --diff-base diff, tracked and untracked files alike (repeatable): *.py includes, ':(exclude)data' excludes", func(value string) error {
 		input.DiffPaths = append(input.DiffPaths, value)
 		return nil

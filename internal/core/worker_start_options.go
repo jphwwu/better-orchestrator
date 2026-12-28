@@ -35,6 +35,8 @@ type WorkerStartOptions struct {
 	GitHubRead   []string          `json:"github_read,omitzero" jsonschema:"GitHub repositories (OWNER/REPO) the worker may read through the service. An explicit list replaces a profile setting. An empty list disables the tool."`
 	ReadPaths    []string          `json:"read_paths,omitzero" jsonschema:"Absolute directories outside the repository the worker may read but never write; overrides a profile's read paths, an empty list starts without them. External links must resolve outside home or into another named read path and pass the location rules. The preview shows the resolved paths, or names the path and the rule that refuses it. Codex workers gain nothing: their sandbox already reads every file"`
 
+	DiffCommitFiles bool `json:"diff_commit_files,omitempty" jsonschema:"Only with diff_base. List changed paths under each commit in commits.txt, narrowed by diff_paths. The 1 MiB log limit includes the paths."`
+
 	MCPServers    []string `json:"mcp_servers,omitzero" jsonschema:"Names of MCP servers to select for a supported runtime. Replaces a profile's selection; an empty list disables all MCP servers. The names are checked against the effective Codex configuration at start and again when the thread opens."`
 	Skills        []string `json:"skills,omitzero" jsonschema:"Names of skills to import when the selected runtime supports skill imports. An explicit list replaces the profile's list."`
 	CopilotConfig string   `json:"copilot_config,omitempty" jsonschema:"Configuration import mode for runtimes that support it: isolated (default) or user. User mode excludes a server or skill selection."`
@@ -363,6 +365,7 @@ func resolveStartDiffBase(launch *resolvedStart, options askedStart) error {
 		return err
 	}
 	diff.Paths = slices.Clone(options.DiffPaths)
+	diff.CommitFiles = options.DiffCommitFiles
 	launch.DiffBase = diff
 
 	return nil
@@ -405,6 +408,9 @@ func (s *Service) resolveWorkerStart(options askedStart) (resolvedStart, error) 
 	}
 	if options.DiffBase != "" && role != readOnly {
 		return resolvedStart{}, errors.New("diff_base applies only to read-only workers; base chooses where a writing worker's worktree starts")
+	}
+	if options.DiffCommitFiles && options.DiffBase == "" {
+		return resolvedStart{}, errors.New("diff_commit_files requires diff_base")
 	}
 	if err := validateDiffPaths(options.DiffBase, options.DiffPaths); err != nil {
 		return resolvedStart{}, err

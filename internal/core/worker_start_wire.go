@@ -13,7 +13,7 @@ func (input StartInput) Options() WorkerStartOptions {
 	return WorkerStartOptions{
 		RequiredCases: input.RequiredCases, ProjectOnly: input.ProjectOnly,
 		Reviewer: input.Reviewer, NoReview: input.NoReview, Profile: input.Profile, Runtime: input.Runtime, Role: input.Role, Kind: input.Kind,
-		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, DiffPaths: input.DiffPaths, Commit: input.Commit, Repository: input.Repository,
+		Model: input.Model, Effort: input.Effort, AskApprovals: input.AskApprovals, NoQuestions: input.NoQuestions, Base: input.Base, DiffBase: input.DiffBase, DiffPaths: input.DiffPaths, DiffCommitFiles: input.DiffCommitFiles, Commit: input.Commit, Repository: input.Repository,
 		ReadPaths: input.ReadPaths, GitHubRead: input.GitHubRead, MCPServers: input.MCPServers, Skills: input.Skills, CopilotConfig: input.CopilotConfig, StallAfterSeconds: input.StallAfterSeconds, CheckCommands: input.CheckCommands,
 		EnvFile: input.EnvFile, AllowLocalhost: input.AllowLocalhost, SimulatorTests: input.SimulatorTests, MaxCredits: input.MaxCredits, MaxSteps: input.MaxSteps,
 	}
@@ -24,7 +24,7 @@ func (a askedStart) submission(input StartInput, target string) submission {
 		GuidePlan:     input.guidePlan,
 		RequiredCases: slices.Clone(a.RequiredCases), ProjectOnly: a.ProjectOnly,
 		ID: input.SubmissionID, Target: target, Profile: a.Profile, Runtime: a.Runtime, Role: a.Role,
-		AskApprovals: a.AskApprovals, NoQuestions: a.NoQuestions, Base: a.Base, DiffBase: a.DiffBase, DiffPaths: a.DiffPaths,
+		AskApprovals: a.AskApprovals, NoQuestions: a.NoQuestions, Base: a.Base, DiffBase: a.DiffBase, DiffPaths: a.DiffPaths, DiffCommitFiles: a.DiffCommitFiles,
 		Commit: a.Commit, GitHubRead: a.GitHubRead, ReadPaths: a.ReadPaths, CheckCommands: a.CheckCommands, MCPServers: a.MCPServers, Skills: a.Skills, CopilotConfig: a.CopilotConfig,
 		EnvFile: a.EnvFile, AllowLocalhost: a.AllowLocalhost, SimulatorTests: a.SimulatorTests,
 		StallAfterSeconds: a.StallAfterSeconds, Reviewer: a.Reviewer, NoReview: a.NoReview,
@@ -157,6 +157,7 @@ func (r startSettings) restartInput(change RestartInput, reviewer ReviewerOption
 	if r.DiffBase != nil {
 		start.DiffBase = r.DiffBase.Ref
 		start.DiffPaths = slices.Clone(r.DiffBase.Paths)
+		start.DiffCommitFiles = r.DiffBase.CommitFiles
 	}
 	if r.Role != writing {
 		start.Commit = ""

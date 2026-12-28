@@ -38,17 +38,17 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 	expected := map[string]string{
 		"review_request":         "2b3b13acb1f56c73286796ccf64fa678557b5e6723573e035043dde79c31efa2",
 		"request_changes":        "a9af4a8a859730d4a0a365d06ad257920d1c76d4848331a8567e3970859a512f",
-		"start_worker":           "b7a84f5521a1fb38f6d97586724e8f3a60d8b870bb4e6d21ad57715c90727aed",
-		"preview_worker_start":   "da15d81ef3227b219da377fc755566e066a5af39deca09d58ce59aac5c3dbb7d",
+		"start_worker":           "05fb733bfc52aef96254abc3fcb502baaa37bf09183b6d3695868b0fc859371a",
+		"preview_worker_start":   "e65f578e9ca700bf1e72d3c84020ca495b721bd8c1954b56f9296ec2122f0b65",
 		"save_worker_profile":    "cc0add2a4ebc74599cfa4dd70724e3a5e2448881c781ab1c4034191e9b5b1b8a",
 		"edit_worker_profile":    "cc0add2a4ebc74599cfa4dd70724e3a5e2448881c781ab1c4034191e9b5b1b8a",
 		"inspect_worker_profile": "fcb14505ac395e4c55ae381b04c6b4d2431fd700350edf08b7374e45c757d007",
 		"list_worker_profiles":   "66ab8ed42a299808a964d5246b4bfab9e6f7dd1683d2eb29c40ba6a8f9b30dc1",
 		"remove_worker_profile":  "fcb14505ac395e4c55ae381b04c6b4d2431fd700350edf08b7374e45c757d007",
 		"restart_request":        "d3a41412729c401f8aacf2ceb7e37657503fa96e020f822253a0d2d71baf3706",
-		"list_workers":           "1fd57dff4c113b6106c911001e3bb58bb54d8182503d968f900b03474e31773f",
-		"request_status":         "6cc29c3a134e456b489c40a6d7c67f59ee8c2d70e60b0c09b93cf2fae515227f",
-		"wait_for_reply":         "42f94dd36c1add4c04980f0eb211f8918eb3de370fa70ae517be5e4d11825af2",
+		"list_workers":           "7c69a9161abe8cd1d8d2710823cd1f5398c4dd42d6deb440af232df4030112cd",
+		"request_status":         "1edf8a891e3b13713cd7c5f40809ab565565fecd6519778b96d8e2808e866e9b",
+		"wait_for_reply":         "daa39d0c4b096c0f8c08b88f6559e8495f85bbd9e7df426f5497bc923951dfd0",
 		"ack_delivery":           "5d05bf1120e47c5a9b1064170c0065843cd55d1ca05bee9a4b4881746cfa39a4",
 	}
 	for _, tool := range tools.Tools {
