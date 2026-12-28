@@ -100,8 +100,13 @@ func ConfirmTemporary(ctx context.Context, dir, id, path string) error {
 // the attempt lock with live retirement and recovery in this process.
 func Collect(ctx context.Context, dir string, unused func() bool) error {
 	ids, listErr := Pending(dir)
+	// Collect's errors go to the service log. Record operations can expose
+	// paths and untrusted file names, so report only the action and attempt.
+	if errors.Is(listErr, ErrForeignFiles) {
+		return fmt.Errorf("%w: inspect unexpected files among the worker's ownership records before retrying cleanup", ErrForeignFiles)
+	}
 	if listErr != nil {
-		return listErr
+		return errors.New("cannot list ownership records; check directory access and let cleanup retry")
 	}
 	var errs []error
 	for _, id := range ids {
@@ -123,7 +128,7 @@ func collect(ctx context.Context, dir, id string, unused func() bool) error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("keep the private directory of attempt %s: check the ownership record's permissions, contents and version before retrying cleanup", id)
 	}
 	if !unused() {
 		return nil
@@ -136,9 +141,12 @@ func collect(ctx context.Context, dir, id string, unused func() bool) error {
 		return fmt.Errorf("keep the private directory of %s attempt %s: %w", record.Runtime, id, err)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return fmt.Errorf("cannot remove the retired ownership record of attempt %s; check directory access", id)
 	}
-	return syncDirectory(dir)
+	if err := syncDirectory(dir); err != nil {
+		return fmt.Errorf("could not sync the ownership record directory after removing attempt %s", id)
+	}
+	return nil
 }
 
 func removeTemporary(ctx context.Context, d Temporary) error {
@@ -147,7 +155,7 @@ func removeTemporary(ctx context.Context, d Temporary) error {
 	} else if err != nil {
 		return err
 	}
-	directories, err := inspectTemporary(d.Path)
+	before, err := inspectTemporary(d.Path)
 	if err != nil {
 		return err
 	}
@@ -182,18 +190,21 @@ func removeTemporary(ctx context.Context, d Temporary) error {
 	}
 	// lsof +D does not cross mount points. Recheck the directory tree
 	// before changing permissions, including mounts added during the scan.
-	currentDirs, err := inspectTemporary(d.Path)
+	after, err := inspectTemporary(d.Path)
 	if err != nil {
 		return err
 	}
-	if !slices.Equal(directories, currentDirs) {
+	if !slices.Equal(before, after) {
 		return errors.New("directory tree changed during cleanup; let cleanup retry")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, path := range directories {
-		if err := root.Chmod(path, 0o700); err != nil {
+	for _, entry := range after {
+		if !entry.directory {
+			continue
+		}
+		if err := root.Chmod(entry.path, 0o700); err != nil {
 			return err
 		}
 	}
@@ -206,7 +217,15 @@ func removeTemporary(ctx context.Context, d Temporary) error {
 	return parent.RemoveAll(name)
 }
 
-func inspectTemporary(directory string) ([]string, error) {
+// lsof examines a set of file identities. A matching directory name
+// alone cannot establish that the same entries were checked.
+type temporaryEntry struct {
+	path          string
+	device, inode uint64
+	directory     bool
+}
+
+func inspectTemporary(directory string) ([]temporaryEntry, error) {
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return nil, err
@@ -221,20 +240,24 @@ func inspectTemporary(directory string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var directories []string
+	var entries []temporaryEntry
 	device := info.Sys().(*syscall.Stat_t).Dev
 	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.IsDir() {
-			return err
-		}
-		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		if info.Sys().(*syscall.Stat_t).Dev != device {
-			return errors.New("private directory contains a mounted directory; check the mount before retrying")
+		info, err := root.Lstat(path)
+		if err != nil {
+			return err
 		}
-		directories = append(directories, path)
+		if entry.IsDir() != info.IsDir() {
+			return errors.New("entry type changed during inspection; let cleanup retry")
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		if stat.Dev != device {
+			return errors.New("private directory contains a mount; check the mount before retrying")
+		}
+		entries = append(entries, temporaryEntry{path: path, device: uint64(stat.Dev), inode: uint64(stat.Ino), directory: info.IsDir()})
 		return nil
 	})
 	if err != nil {
@@ -243,5 +266,5 @@ func inspectTemporary(directory string) ([]string, error) {
 	if sandbox.NestedRepository(directory) != "" {
 		return nil, errors.New("private directory may contain Git work; inspect the repository before cleaning up")
 	}
-	return directories, nil
+	return entries, nil
 }

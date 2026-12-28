@@ -92,6 +92,28 @@ func listing(ctx context.Context, stdout, stderr, code string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/bin/sh", "-c", `printf %s "$1"; printf %s "$2" >&2; exit "$3"`, "listing", stdout, stderr, code)
 }
 
+func TestTemporaryListingDistinguishesTargetErrors(t *testing.T) {
+	path := canonicalDir(t)
+	denied := "lsof: WARNING: can't opendir(" + path + "): Permission denied\n"
+	for _, message := range []string{denied, smbWarning + denied} {
+		err := checkListing(t.Context(), path, listing(t.Context(), "", message, "1"), knownMount)
+		if err != errTargetAccess || strings.Contains(err.Error(), path) {
+			t.Fatal("missing or unsafe target access diagnostic")
+		}
+	}
+}
+
+func TestTemporaryListingDrainsExcessDiagnostics(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `printf %s "$1" >&2; printf "%1048576s" x >&2; exit 1`, "listing", smbWarning)
+	hits, diagnostics, err := readListing(ctx, cmd, len(smbWarning))
+	var exit *exec.ExitError
+	if hits || !errors.As(err, &exit) || exit.ExitCode() != 1 || len(diagnostics) != len(smbWarning)+1 || !strings.HasPrefix(diagnostics, smbWarning) {
+		t.Fatal("failed to drain the command or bound the retained diagnostic")
+	}
+}
+
 func TestTemporaryListing(t *testing.T) {
 	path := canonicalDir(t)
 	for _, tc := range []struct {
@@ -100,7 +122,8 @@ func TestTemporaryListing(t *testing.T) {
 	}{
 		{"clean", "", "", "1", nil},
 		{"one confirmed warning", "", smbWarning, "1", nil},
-		{"target inaccessible", "", "lsof: cannot open " + path, "1", errListingUncertain},
+		{"unknown diagnostic", "", "lsof: cannot open " + path, "1", errListingUncertain},
+		{"other target", "", "lsof: WARNING: can't opendir(" + path + "/child): Permission denied\n", "1", errListingUncertain},
 		{"extra diagnostic", "", smbWarning + "warning", "1", errListingUncertain},
 		{"truncated", "", strings.TrimSuffix(smbWarning, "\n"), "1", errListingUncertain},
 		{"other version", "", strings.Replace(smbWarning, "assuming", "using", 1), "1", errListingUncertain},
@@ -145,7 +168,7 @@ func TestTemporaryListingRequiresStableTarget(t *testing.T) {
 	}
 	defer os.Remove(link)
 	for _, wrong := range []string{link, path + "/missing", path + "/."} {
-		if err := checkListing(ctx, wrong, listing(ctx, "", "", "1"), knownMount); err != errListingUncertain {
+		if err := checkListing(ctx, wrong, listing(ctx, "", "", "1"), knownMount); err != errTargetAccess {
 			t.Error("unverified path accepted")
 		}
 	}
@@ -224,5 +247,111 @@ func TestTemporaryCollectionRejectsChangedTree(t *testing.T) {
 	}
 	if info, err := os.Lstat(filepath.Join(path, "added")); err != nil || info.Mode().Perm() != 0o500 {
 		t.Fatal("changed the directory without a complete listing")
+	}
+}
+
+func TestTemporaryCollectionRejectsMovedEntries(t *testing.T) {
+	for _, change := range []string{"same directory name", "replaced file", "moved file", "link to original"} {
+		t.Run(change, func(t *testing.T) {
+			dir, attempt, path := temporaryAttempt(t)
+			if err := Settle(t.Context(), dir, []string{attempt.ID()}); err != nil {
+				t.Fatal("could not settle fixture")
+			}
+			child := filepath.Join(path, "sandbox")
+			target := filepath.Join(child, "data")
+			staging := t.TempDir()
+			incoming := filepath.Join(staging, "data")
+			if change != "moved file" && os.WriteFile(target, []byte("original"), 0o600) != nil {
+				t.Fatal("could not create fixture")
+			}
+			if err := os.WriteFile(incoming, []byte("keep"), 0o600); err != nil {
+				t.Fatal("could not stage file")
+			}
+			want := "keep"
+			if change == "same directory name" || change == "link to original" {
+				// Preserve the file's inode so only the containing directory
+				// or the link itself distinguishes it from the original entry.
+				incoming = target
+				want = "original"
+			}
+			file, err := os.Open(incoming)
+			if err != nil {
+				t.Fatal("could not open fixture")
+			}
+			defer file.Close()
+			record := recordPath(dir, attempt.ID())
+			before, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal("could not read fixture record")
+			}
+			checkTemporaryAccess = func(context.Context, string) error {
+				switch change {
+				case "same directory name":
+					old := filepath.Join(staging, "old")
+					if os.Rename(child, old) != nil || os.Mkdir(child, 0o700) != nil || os.Rename(filepath.Join(old, "data"), target) != nil {
+						t.Fatal("could not replace directory")
+					}
+				case "link to original":
+					old := filepath.Join(staging, "old")
+					if os.Rename(target, old) != nil || os.Symlink(old, target) != nil {
+						t.Fatal("could not replace file with link")
+					}
+				default:
+					if os.Rename(incoming, target) != nil {
+						t.Fatal("could not move file")
+					}
+				}
+				return nil
+			}
+			if err := Collect(t.Context(), dir, func() bool { return true }); err == nil {
+				t.Error("allowed a changed tree")
+			}
+			if data, err := os.ReadFile(target); err != nil || string(data) != want {
+				t.Error("lost the data")
+			}
+			if data, err := os.ReadFile(record); err != nil || string(data) != string(before) {
+				t.Error("lost or changed the record")
+			}
+		})
+	}
+}
+
+func TestTemporaryCollectionHidesRecordPaths(t *testing.T) {
+	for _, problem := range []string{"old version", "damaged", "foreign name"} {
+		t.Run(problem, func(t *testing.T) {
+			dir, attempt, path := temporaryAttempt(t)
+			if err := Settle(t.Context(), dir, []string{attempt.ID()}); err != nil {
+				t.Fatal("could not settle fixture")
+			}
+			record := recordPath(dir, attempt.ID())
+			switch problem {
+			case "old version":
+				r, err := readRecord(dir, attempt.ID())
+				if err != nil {
+					t.Fatal("could not read fixture record")
+				}
+				r.Version = recordVersion
+				if err := writeRecord(dir, r); err != nil {
+					t.Fatal("could not write old record")
+				}
+			case "damaged":
+				if err := os.WriteFile(record, []byte("{"), 0o600); err != nil {
+					t.Fatal("could not damage fixture record")
+				}
+			case "foreign name":
+				if err := os.WriteFile(filepath.Join(dir, "fixture-secret"), nil, 0o600); err != nil {
+					t.Fatal("could not add file")
+				}
+			}
+			err := Collect(t.Context(), dir, func() bool { return true })
+			if err == nil || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "fixture-secret") {
+				t.Error("missing or unsafe record diagnostic")
+			}
+			for _, name := range []string{record, path} {
+				if _, err := os.Lstat(name); err != nil {
+					t.Fatal("record or private directory was removed")
+				}
+			}
+		})
 	}
 }
