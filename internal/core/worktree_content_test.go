@@ -267,3 +267,16 @@ func TestRemovalNeverConfirmsAnUncheckedExternalRemoval(t *testing.T) {
 		t.Fatalf("unexpected removal record = %+v", record)
 	}
 }
+
+func TestCleanupPreviewChecksContentEvenWithUnmergedCommits(t *testing.T) {
+	t.Parallel()
+	service, w := startFinishedWriter(t, cleanupRepository(t), func(t *testing.T, path string) {
+		closeGit(t, path, "commit", "--allow-empty", "-m", "Unmerged work")
+	})
+	hideTaxEdit(t, w.Worktree.Path)
+	preview, err := service.PreviewCleanup(w.ID)
+	if err != nil || len(preview.Unmerged) == 0 || !strings.Contains(preview.Blocked, "committed tree") || preview.Token != "" {
+		t.Fatalf("expected unmerged work and hidden edits: %+v, %v", preview, err)
+	}
+	requireTaxEdit(t, w)
+}

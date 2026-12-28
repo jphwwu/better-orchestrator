@@ -29,6 +29,9 @@ type CleanupPreview struct {
 	Unmerged []string `json:"unmerged"`
 	Blocked  string   `json:"blocked,omitempty"`
 	Token    string   `json:"token,omitempty"`
+	// Only a comparison with the committed tree can confirm a clean
+	// checkout. An empty list of Git changes alone cannot.
+	ContentVerified bool `json:"content_verified,omitempty"`
 	// Pending explains an earlier removal that did not finish. It informs and
 	// blocks nothing: only a fresh review and acceptance remove the worktree.
 	Pending string `json:"pending,omitempty"`
@@ -151,9 +154,13 @@ func (s *Service) PreviewCleanup(workerID string) (CleanupPreview, error) {
 		return CleanupPreview{}, err
 	}
 	preview.block(review.blocked)
-	if preview.Token != "" {
+	// Unmerged commits already block removal, but the preview must
+	// still distinguish local edits from the contents of those commits.
+	if preview.Token != "" || (len(preview.Unmerged) > 0 && len(preview.Changes) == 0 && review.blocked == "") {
 		if err := checkRemovalContent(ctx, review.worker.Worktree, preview.Head); err != nil {
 			preview.block(err.Error())
+		} else {
+			preview.ContentVerified = true
 		}
 	}
 

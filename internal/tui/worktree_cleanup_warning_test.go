@@ -30,3 +30,22 @@ func TestSectionCloseWarnsAboutACheckoutThatOnlyLooksClean(t *testing.T) {
 		t.Fatalf("section close warnings = %q", warnings)
 	}
 }
+
+func TestCleanupPreviewNeverInfersCleanFilesFromUnmergedCommits(t *testing.T) {
+	const reason = "Local files or executable modes differ from the committed tree"
+	preview := core.CleanupPreview{
+		Path: "/checkout", Head: "abc", Base: "def", Branch: "worker",
+		Blocked: "Checkout has unmerged commits\n" + reason, Unmerged: []string{"abc New commit"},
+	}
+	m := model{width: 160, height: 40, cleanup: &cleanupReview{preview: preview}}
+	text := strings.Join(m.cleanupLines(), "\n")
+	if strings.Contains(text, "Uncommitted changes: none") || !strings.Contains(text, reason) || !strings.Contains(text, "abc New commit") {
+		t.Errorf("misleading cleanup warning:\n%s", text)
+	}
+	warnings := m.sectionCloseWarnings(sectionCloseWorker{
+		worker: closeTestWorker("writer", "Writer", "ready"), inspected: true, preview: preview,
+	})
+	if !strings.Contains(strings.Join(warnings, "\n"), reason) {
+		t.Errorf("section close warnings = %q", warnings)
+	}
+}

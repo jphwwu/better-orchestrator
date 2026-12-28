@@ -150,9 +150,7 @@ func (m model) cleanupLines() []string {
 		lines = append(lines, clean(review.err.Error()))
 	case preview.Path != "":
 		lines = append(lines, "Path "+quote(preview.Path), "Branch "+quote(preview.Branch))
-		// With no listed changes or commits, a blocked review may have
-		// found local work only through the raw content check.
-		if preview.Head != "" && (preview.Blocked == "" || len(preview.Changes) > 0 || len(preview.Unmerged) > 0) {
+		if preview.Head != "" && (len(preview.Changes) > 0 || preview.ContentVerified) {
 			lines = appendCleanupEntries(lines, "Uncommitted changes", preview.Changes)
 		}
 		if preview.Base != "" {
