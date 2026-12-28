@@ -536,7 +536,12 @@ func serveSessionFixture() error {
 				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
 					return err
 				}
-			case readPathReviewWriterTask:
+			case readPathReviewWriterTask, guideAlphaFirst, guideBetaFirst, guideOtherFirst, guideAlphaFollow:
+				if task != readPathReviewWriterTask {
+					if err := waitForGuideJointGate(task); err != nil {
+						return err
+					}
+				}
 				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": readPathReviewWriterReply}}); err != nil {
 					return err
 				}
