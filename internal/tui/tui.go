@@ -13,7 +13,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
-	"github.com/jphwwu/better-orchestrator/internal/doctor"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -50,9 +49,10 @@ func (t sessionTab) snapshot() core.Snapshot {
 
 type model struct {
 	// keys is the on-screen notation for Control shortcuts, chosen at startup.
-	keys       keyNotation
-	demo       *demoSession
-	executable string
+	keys        keyNotation
+	demo        *demoSession
+	executable  string
+	setupOffset int
 	// closedWorkers is how many closed workers the archive holds in the
 	// current scope, for the empty worker list.
 	closedWorkers int
@@ -665,6 +665,7 @@ func (m *model) switchSession(id string) {
 		m.tabSelections[m.current] = selection
 	}
 	m.current, m.client, m.err, m.liveView = id, nil, nil, nil
+	m.setupOffset = 0
 	m.data, m.selected, m.offset, m.hidden = core.Snapshot{}, 0, 0, 0
 	m.selectedNative = ""
 	m.focusedSection = nil
@@ -973,6 +974,24 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		cmd := m.jumpToAttention()
 		return m, cmd
 	}
+	if m.setupShown() {
+		switch action {
+		case "copy-reply":
+			return m, m.copyText("Claude Code command", m.claudeRegistration())
+		case "up", "inbox-up":
+			m.scrollSetup(-1)
+			return m, nil
+		case "down", "inbox-down":
+			m.scrollSetup(1)
+			return m, nil
+		case "pgup":
+			m.scrollSetup(-max(1, m.geometry().body.h-3))
+			return m, nil
+		case "pgdown":
+			m.scrollSetup(max(1, m.geometry().body.h-3))
+			return m, nil
+		}
+	}
 	if action == "inbox" || strings.HasPrefix(action, "inbox-") {
 		if m.review != nil || m.question != nil {
 			return m, nil
@@ -983,9 +1002,6 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		// A section header has no worker; F7 renames its conversation.
 		m.openConversationRename()
 		return m, nil
-	}
-	if action == "copy-reply" && m.discovered && m.current == "" && m.discoverErr == nil {
-		return m, m.copyText("Claude Code command", m.claudeRegistration())
 	}
 	if !m.hasSelectedWorker() {
 		switch action {
@@ -1191,7 +1207,7 @@ func (m model) renderFrame() string {
 	case !m.discovered:
 		body = s.box("Better Orchestrator", []string{s.muted.Render(spinner() + " Looking for sessions…")}, g.body.w, g.body.h, true)
 	case m.current == "":
-		body = s.box("Better Orchestrator", m.emptyState(g.body.w-4), g.body.w, g.body.h, true)
+		body = s.box("Better Orchestrator", m.visibleSetup(g.body), g.body.w, g.body.h, true)
 	case m.err != nil:
 		// The TUI polls the session again on its own; workers keep running meanwhile.
 		notice := "Lost the connection to this session; retrying. Workers keep running."
@@ -1240,60 +1256,6 @@ func executable() string {
 		return "better-orchestrator"
 	}
 	return path
-}
-
-func (m model) claudeRegistration() string {
-	return doctor.ClaudeSharedRegistration(m.executable, "user")
-}
-
-// emptyState is the first screen of a new user. It only shows text: it
-// registers nothing and asks no runtime or provider. At 80×24 it must fit, and
-// on smaller screens the lines a new user needs first come first.
-func (m model) emptyState(width int) []string {
-	s := m.theme()
-
-	// The service runs --check in the macOS host sandbox, and Copilot CLI
-	// workers need macOS; keys.mac is how the TUI knows the platform.
-	sample := []string{
-		"better-orchestrator start --runtime codex --role writing --repo . \\",
-		`  --check "test -s HELLO.md" --task "Write HELLO.md and commit it"`,
-		"Copilot CLI: use --runtime copilot. Select the worker, F10: diff and check.",
-	}
-	if !m.keys.mac {
-		sample = []string{
-			"better-orchestrator start --runtime codex --role writing --repo . \\",
-			`  --task "Write HELLO.md and commit it"`,
-			"Select the worker, F10: diff. Copilot CLI workers and --check need macOS.",
-		}
-	}
-
-	lines := []string{
-		s.accent.Render("No running sessions yet"),
-		"",
-		s.text.Render("Coordinator: your chat agent. Workers: separate agents that do its tasks."),
-		s.text.Render("codex login (Codex) · copilot login (Copilot CLI)"),
-		s.text.Render("Explore offline: better-orchestrator demo"),
-		"",
-		s.text.Render("Shared setup · " + m.keys.ctrl("W") + " Copy Claude Code command"),
-		s.bold.Render(clean(m.claudeRegistration())),
-		s.text.Render("Then give your first task in the coordinating agent’s chat."),
-		s.text.Render("In another terminal, in a disposable repo with a commit (uses your plan):"),
-		s.bold.Render(sample[0]),
-		s.bold.Render(sample[1]),
-		s.text.Render(sample[2]),
-		s.text.Render("Check setup or find the Codex command: better-orchestrator doctor"),
-		s.muted.Render("In a recognized chat, list shows its workers. list --all shows all."),
-		s.muted.Render("For a private session, use mcp alone. Its workers stop on disconnect."),
-		s.muted.Render("The TUI can supervise them. The CLI cannot control private workers."),
-	}
-	if m.scopeActive() {
-		lines = append([]string{"", s.accent.Render("Showing " + m.scope.Name + " only"), s.muted.Render("No session has a worker of this repository. Press F12 to show all repositories."), ""}, lines...)
-	}
-	var wrapped []string
-	for _, line := range lines {
-		wrapped = append(wrapped, strings.Split(ansi.Wrap(line, max(1, width), ""), "\n")...)
-	}
-	return wrapped
 }
 
 func (m model) visible(lines []string, offset int) []string {

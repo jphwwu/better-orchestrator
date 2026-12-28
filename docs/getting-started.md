@@ -1,24 +1,44 @@
 # Your first worker
 
-You talk to one AI agent, the [coordinating agent](../GLOSSARY.md#roles), in Claude Code or Codex. It hands tasks to other agents on your Mac, the [workers](../GLOSSARY.md#roles). You watch them in a terminal screen, the TUI (terminal user interface). To see that screen first, with invented workers and without any agent, run `better-orchestrator demo`.
+Run a worker from the command line or let a chat agent start it for you. Watch workers in the terminal user interface (TUI). To explore with fictional workers and without a provider account, run `better-orchestrator demo` offline.
 
-## 1. Install
+## 1. Install and choose how to start
 
-[Install Better Orchestrator](../README.md#install) and register it with Claude Code or Codex, as described there. The registration uses MCP (Model Context Protocol), the way your agent calls other tools. You don't start anything else: a background service, the shared service, starts by itself on first use.
+[Install Better Orchestrator](../README.md#install) and set `BO_BIN` as shown there. Install and sign in to the runtime you choose. Use `codex login` for Codex, `copilot login` for Copilot CLI, `claude auth login` for Claude Code, or `opencode auth login` for your OpenCode provider.
 
-Run `better-orchestrator doctor` to check the setup. The last line should say "Everything needed is in place." A line with ✗ names a problem and the command that fixes it; lines with · are only notes.
+### Direct CLI
+
+For Codex, the direct CLI uses the signed-in Codex CLI. You can start without Claude Code or an MCP registration. Work from a disposable Git repository with an initial commit.
+
+Preview first to see the resolved settings and access report. The preview checks the runtime sign-in without starting a worker or sending a model request. Running the command without `--preview` starts the worker and uses your subscription allowance or API billing. Codex can read files you can read outside the repository, including other projects. [Codex project access](codex-project-access.md)
+
+```sh
+"$BO_BIN" start --preview \
+  --runtime codex --role writing \
+  --repo "$PWD" \
+  --check "test -s HELLO.md" \
+  --task "Write HELLO.md and commit it"
+```
+
+On Linux, omit the `--check` line. When you are ready to run the task, remove `--preview` and use the receipt's `tui_command` to watch. The CLI starts the shared service as needed. On macOS, select the worker and press F10 to see the diff and the check.
+
+### Optional chat setup
+
+To let a [coordinating agent](../GLOSSARY.md#roles) start workers and collect replies in your chat, [register Better Orchestrator with your client](../README.md#register-the-mcp-server). MCP (Model Context Protocol) lets the chat agent call Better Orchestrator's tools. The empty TUI offers a shortcut to copy the shared registration command for Claude Code. Run `better-orchestrator doctor` if you want to check the chat setup or find the Codex registration command.
+
+A shared registration (`mcp --shared`) uses the same service as the direct CLI. In a recognized chat, `list` shows its workers. Use `list --all` for all shared workers. For a private session, register with `mcp` alone. Its workers stop on disconnect. The TUI can supervise them.
 
 ## 2. Start a worker
 
-For several independent changes, [guide a run](coordinating-agent.md#guide-a-run) from a single JSON plan.
+Try a longer task that asks you a question and checks the result. For several independent changes, [guide a run](coordinating-agent.md#guide-a-run) from a single JSON plan.
 
-Give your coordinating agent the absolute path to a disposable Git repository with an initial commit and a plain-text README.md that has no Quick Start section yet. For example, send this prompt, substituting your repository path for `~/src/acme-api`.
+For the chat path, give your coordinating agent the absolute path to a disposable Git repository with an initial commit and a plain-text README.md that has no Quick Start section yet. For example, send this prompt, substituting your repository path for `~/src/acme-api`.
 
 > Use Better Orchestrator to start a Codex writing worker in `~/src/acme-api`. Ask it to add a Quick Start section to README.md, ask me which example command to show, and commit its changes. Configure `grep -Fxq '## Quick Start' README.md` as the writer's check when you start it. Give me the command to watch it.
 
 A writing worker gets a [worktree](../GLOSSARY.md#roles), a separate checkout on its own branch. The agent should return a worker receipt and a command for opening the TUI.
 
-To start the worker from the command line, run the following in the shell where you set `BO_BIN` during installation.
+For the direct CLI, adjust the repository path below and add `--preview` after `start` to inspect the settings before you run the task. This walkthrough uses the macOS writer check.
 
 ```sh
 "$BO_BIN" start --runtime codex --role writing --repo "$HOME/src/acme-api" --name "Quick start" \

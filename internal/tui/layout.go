@@ -657,6 +657,8 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.scrollQuestion(wheel * 3)
 		case m.review != nil:
 			m.review.offset = min(max(0, len(m.reviewLines())-m.reviewHeight()), max(0, m.review.offset+wheel*3))
+		case m.setupShown() && m.geometry().body.contains(msg.X, msg.Y):
+			m.scrollSetup(wheel * 3)
 		case m.inboxShown() && !m.geometry().history.contains(msg.X, msg.Y):
 			m.moveInboxSelection(wheel)
 		case m.geometry().workers.contains(msg.X, msg.Y):

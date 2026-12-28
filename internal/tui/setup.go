@@ -1,0 +1,102 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/doctor"
+)
+
+func (m model) setupShown() bool {
+	return m.discovered && m.current == "" && m.discoverErr == nil
+}
+
+func (m model) claudeRegistration() string {
+	return doctor.ClaudeSharedRegistration(m.executable, "user")
+}
+
+// setupLines only renders instructions. Copying a command uses its original,
+// unwrapped text. The user runs the commands in another terminal.
+func (m model) setupLines(width int) []string {
+	s := m.theme()
+	lines := []string{
+		s.accent.Render("No running sessions yet"),
+		s.bold.Render("Direct CLI · better-orchestrator start"),
+		s.text.Render("Codex works without Claude Code or MCP."),
+		s.text.Render("Sign in: codex login · copilot login"),
+		s.bold.Render("Optional chat · MCP"),
+		s.text.Render("Coordinator: your chat. Workers: task agents."),
+		s.text.Render(m.keys.ctrl("W") + " Copy Claude Code command"),
+		s.bold.Render("Offline demo · better-orchestrator demo"),
+		s.text.Render("In another terminal, preview in a disposable Git repo with a commit."),
+		s.text.Render("Preview shows settings without a worker or model request."),
+		s.text.Render("Remove --preview to start and use your subscription or API billing."),
+		s.text.Render("Codex can also read files outside this project."),
+		s.bold.Render("better-orchestrator start --preview \\"),
+		s.bold.Render(`  --runtime codex --role writing \`),
+		s.bold.Render(`  --repo "$PWD" \`),
+	}
+	// The service runs --check in the macOS host sandbox.
+	if m.keys.mac {
+		lines = append(lines, s.bold.Render(`  --check "test -s HELLO.md" \`))
+	}
+	lines = append(lines, s.bold.Render(`  --task "Write HELLO.md and commit it"`))
+	if m.keys.mac {
+		lines = append(lines, s.text.Render("Select the worker, F10: diff and check."))
+	} else {
+		lines = append(lines, s.text.Render("Select the worker, F10: diff. Copilot CLI workers and --check need macOS."))
+	}
+
+	lines = append(lines,
+		"",
+		s.bold.Render("Runtime sign-in"),
+		s.text.Render("copilot login (Copilot CLI) · claude auth login (Claude Code)"),
+		s.text.Render("opencode auth login (OpenCode provider)"),
+		s.text.Render("For Copilot CLI, start with --runtime copilot."),
+		"",
+		s.bold.Render("Optional chat setup"),
+		s.text.Render("Your coordinating agent starts workers and sends them tasks via MCP."),
+		s.text.Render("Shared setup · "+m.keys.ctrl("W")+" copies the full Claude Code command:"),
+		s.bold.Render(clean(m.claudeRegistration())),
+		s.text.Render("Run better-orchestrator doctor for setup help and the Codex command."),
+		s.text.Render("Then give your first task in the coordinating agent’s chat."),
+		s.muted.Render("Direct CLI starts and mcp --shared use the shared service."),
+		s.muted.Render("In a recognized chat, list shows its workers. list --all shows all."),
+		s.muted.Render("For a private session, use mcp alone. Its workers stop on disconnect."),
+		s.muted.Render("The TUI can supervise them. The CLI cannot control private workers."),
+	)
+	if m.scopeActive() {
+		lines = append([]string{s.accent.Render("Showing " + m.scope.Name + " only"),
+			s.muted.Render("No session has a worker of this repository. Press F12 to show all repositories."), ""}, lines...)
+	}
+
+	var wrapped []string
+	for _, line := range lines {
+		wrapped = append(wrapped, strings.Split(ansi.Wrap(line, max(1, width), ""), "\n")...)
+	}
+	return wrapped
+}
+
+// Reserve one row for scroll keys whenever the setup does not fit.
+func (m model) visibleSetup(area rect) []string {
+	lines := m.setupLines(area.w - 4)
+	rows := area.h - 2
+	if len(lines) <= rows {
+		return lines
+	}
+	rows--
+	start := min(m.setupOffset, len(lines)-rows)
+	s := m.theme()
+	return append([]string{s.muted.Render("↑/↓ scroll setup")}, lines[start:start+rows]...)
+}
+
+func (m *model) scrollSetup(delta int) {
+	area := m.geometry().body
+	lines := m.setupLines(area.w - 4)
+	maxOffset := 0
+	if len(lines) > area.h-2 {
+		maxOffset = len(lines) - (area.h - 3)
+	}
+	start := min(m.setupOffset, maxOffset)
+	m.setupOffset = min(maxOffset, max(0, start+delta))
+}

@@ -50,15 +50,25 @@ func serve() error {
 				"sandbox": packet{"type": "workspaceWrite", "excludeTmpdirEnvVar": true, "excludeSlashTmp": true},
 			}
 		case "turn/start":
-			if len(request.Params.Input) != 1 || !strings.Contains(request.Params.Input[0].Text, "Quick Start section to README.md") {
-				return fmt.Errorf("expected the README task")
+			if len(request.Params.Input) != 1 {
+				return fmt.Errorf("expected a task")
 			}
+			task := request.Params.Input[0].Text
 			result["turn"] = packet{"id": "turn"}
 			if err := enc.Encode(packet{"id": request.ID, "result": result}); err != nil {
 				return err
 			}
-			if err := writeReadme(dec, enc); err != nil {
-				return err
+			switch {
+			case strings.Contains(task, "Write HELLO.md and commit it"):
+				if err := writeHello(dec, enc); err != nil {
+					return err
+				}
+			case strings.Contains(task, "Quick Start section to README.md"):
+				if err := writeReadme(dec, enc); err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("unexpected task")
 			}
 			continue
 		default:
@@ -70,12 +80,23 @@ func serve() error {
 	}
 }
 
-func writeReadme(dec *json.Decoder, enc *json.Encoder) error {
-	emit := func(method string, params packet) error {
-		params["threadId"], params["turnId"] = "thread", "turn"
-		return enc.Encode(packet{"method": method, "params": params})
+func emitTurn(enc *json.Encoder, method string, params packet) error {
+	params["threadId"], params["turnId"] = "thread", "turn"
+	return enc.Encode(packet{"method": method, "params": params})
+}
+
+func writeHello(dec *json.Decoder, enc *json.Encoder) error {
+	if err := emitTurn(enc, "turn/started", packet{"turn": packet{"id": "turn"}}); err != nil {
+		return err
 	}
-	if err := emit("turn/started", packet{"turn": packet{"id": "turn"}}); err != nil {
+	if err := os.WriteFile("HELLO.md", []byte("# Hello from the local adapter\n"), 0600); err != nil {
+		return err
+	}
+	return commitFile(dec, enc, "HELLO.md", "Add greeting")
+}
+
+func writeReadme(dec *json.Decoder, enc *json.Encoder) error {
+	if err := emitTurn(enc, "turn/started", packet{"turn": packet{"id": "turn"}}); err != nil {
 		return err
 	}
 	if err := enc.Encode(packet{"id": 911, "method": "item/tool/requestUserInput", "params": packet{
@@ -113,7 +134,11 @@ func writeReadme(dec *json.Decoder, enc *json.Encoder) error {
 	if err := os.WriteFile("README.md", []byte(readme), 0600); err != nil {
 		return err
 	}
-	for i, command := range []string{"git add README.md", "git commit -m 'Document startup'"} {
+	return commitFile(dec, enc, "README.md", "Document startup")
+}
+
+func commitFile(dec *json.Decoder, enc *json.Encoder, path, message string) error {
+	for i, command := range []string{"git add " + path, "git commit -m '" + message + "'"} {
 		if err := enc.Encode(packet{"id": 920 + i, "method": "item/tool/call", "params": packet{
 			"threadId": "thread", "turnId": "turn", "callId": fmt.Sprintf("git-%d", i),
 			"tool": "worktree_git", "arguments": packet{"command": command},
@@ -128,8 +153,8 @@ func writeReadme(dec *json.Decoder, enc *json.Encoder) error {
 			return fmt.Errorf("Git tool failed: %s", command)
 		}
 	}
-	if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": "Updated README.md."}}); err != nil {
+	if err := emitTurn(enc, "item/completed", packet{"item": packet{"type": "agentMessage", "text": "Updated " + path + "."}}); err != nil {
 		return err
 	}
-	return emit("turn/completed", packet{"turn": packet{"id": "turn", "status": "completed"}})
+	return emitTurn(enc, "turn/completed", packet{"turn": packet{"id": "turn", "status": "completed"}})
 }
