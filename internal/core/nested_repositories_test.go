@@ -167,3 +167,106 @@ func TestLinkIntoACopilotHomeIsReplaced(t *testing.T) {
 		}
 	}
 }
+
+func startWriterWithGitlink(t *testing.T) (*changesFixture, *Worktree) {
+	t.Helper()
+	repo := initStartupTestRepository(t)
+	gitFixture(t, repo, "-c", "protocol.file.allow=always", "submodule", "add", initStartupTestRepository(t), "libs/module")
+	gitFixture(t, repo, "commit", "-qm", "Pin a submodule")
+	return startChangesInRepository(t, repo)
+}
+
+func TestWriterWarnsAboutMissingSubmodulesBeforeItsFirstStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		start func(*testing.T) (*changesFixture, *Worktree)
+		want  bool
+	}{
+		{"gitlink", startWriterWithGitlink, true},
+		{"ordinary checkout", startChangesFixture, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := tc.start(t)
+			status, err := f.service.Status(f.receipt.RequestID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for recipient, text := range map[string]string{
+				"worker":      f.req.Task,
+				"coordinator": status.CoordinatorResult(false).SubmoduleWarning,
+			} {
+				if strings.Contains(text, "submodule") != tc.want || strings.Contains(text, "quarantine") != tc.want {
+					t.Errorf("%s before the first tool call: %q, want warning %t", recipient, text, tc.want)
+				}
+			}
+			finishChangesFixture(t, f)
+		})
+	}
+}
+
+func TestChangesExplainSubmoduleQuarantineAfterHostInitialization(t *testing.T) {
+	t.Parallel()
+	f, tree := startWriterWithGitlink(t)
+	gitFixture(t, tree.Path, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+	f.testEvent(completed, "true", nil)
+
+	const path = "libs/module/.git"
+	if _, err := os.Stat(filepath.Join(tree.Path, path+sandbox.QuarantineSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	status, err := f.service.Status(f.receipt.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denials := status.CoordinatorResult(false).Approvals
+	if len(denials) != 1 || denials[0].Command != path || !strings.Contains(denials[0].Reason, "outside the sandbox") {
+		t.Errorf("quarantine during the request: %+v", denials)
+	}
+	result := finishChangesFixture(t, f)
+	changes := inspectChanges(t, f.service, result.RequestID, true)
+	for _, revision := range []RequestRevision{changes.FinishedRevision, changes.Worktree.Revision} {
+		if !revision.TreeUnavailable || !strings.Contains(revision.TreeError, "nonempty uninitialized submodule") {
+			t.Errorf("expected a diagnosis for files left in the submodule: %+v", revision)
+		}
+	}
+	if len(changes.Quarantined) != 1 || changes.Quarantined[0].Path != path ||
+		!strings.Contains(changes.Quarantined[0].Reason, "outside the sandbox") {
+		t.Errorf("quarantine in changes: %+v", changes.Quarantined)
+	}
+}
+
+func TestCanceledWriterStillReportsFinalSubmoduleQuarantine(t *testing.T) {
+	t.Parallel()
+	f, tree := startWriterWithGitlink(t)
+	gitFixture(t, tree.Path, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+	if _, err := f.service.Cancel(f.receipt.WorkerID, CancelOptions{NoWIP: true}); err != nil {
+		t.Fatal(err)
+	}
+	close(f.finish)
+	result, err := f.service.Wait(t.Context(), f.receipt.RequestID)
+	if err != nil || result.Status != canceled {
+		t.Fatalf("cancel: %s (%v)", result.Status, err)
+	}
+	changes := inspectChanges(t, f.service, result.RequestID, false)
+	if len(changes.Quarantined) != 1 || changes.Quarantined[0].Path != "libs/module/.git" {
+		t.Errorf("quarantine on cancellation: %+v", changes.Quarantined)
+	}
+}
+
+func TestIncompleteQuarantineFailsWithoutExposingFilesystemErrors(t *testing.T) {
+	t.Parallel()
+	f, tree := startChangesFixture(t)
+	const name = "private-directory"
+	dir := filepath.Join(tree.Path, name)
+	if err := os.Mkdir(dir, 0000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	close(f.finish)
+	result, err := f.service.Wait(t.Context(), f.receipt.RequestID)
+	if err != nil || result.Status != failed || !strings.Contains(result.Error, "quarantine") ||
+		strings.Contains(result.Error, name) || strings.Contains(result.Error, tree.Path) {
+		t.Errorf("incomplete quarantine: %s (%v): %q", result.Status, err, result.Error)
+	}
+}

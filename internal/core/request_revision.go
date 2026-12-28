@@ -20,12 +20,14 @@ import (
 
 // RequestRevision describes the checkout when a request starts.
 type RequestRevision struct {
-	Head            string `json:"head,omitempty"`
-	Changes         string `json:"changes,omitempty"`
-	Tree            string `json:"tree,omitempty"`
-	TreeUnavailable bool   `json:"tree_unavailable,omitempty"`
-	Unborn          bool   `json:"unborn,omitempty"`
-	Unavailable     bool   `json:"unavailable,omitempty"`
+	Head              string `json:"head,omitempty"`
+	Changes           string `json:"changes,omitempty"`
+	Tree              string `json:"tree,omitempty"`
+	MissingSubmodules bool   `json:"missing_submodules,omitempty"`
+	TreeUnavailable   bool   `json:"tree_unavailable,omitempty"`
+	TreeError         string `json:"tree_error,omitempty"`
+	Unborn            bool   `json:"unborn,omitempty"`
+	Unavailable       bool   `json:"unavailable,omitempty"`
 }
 
 func (r RequestRevision) task(task string) string {
@@ -182,7 +184,7 @@ func readRequestRevision(ctx context.Context, checkout string) (RequestRevision,
 		return revision, err
 	}
 	entries := splitGitRecords(index, "\x00")
-	gitlinks, err := hashSubmoduleRevisions(ctx, root, entries, digest)
+	gitlinks, err := revision.hashSubmoduleRevisions(ctx, root, entries, digest)
 	if err != nil {
 		return revision, err
 	}
@@ -204,10 +206,10 @@ func readRequestRevision(ctx context.Context, checkout string) (RequestRevision,
 		}
 	}
 
-	revision.Tree, err = checkoutContentTree(ctx, root, objectIDLength, records, entries, gitlinks)
+	revision.Tree, revision.TreeError = checkoutContentTree(ctx, root, objectIDLength, records, entries, gitlinks)
 	// Keep HEAD and the legacy changes digest even when no tree can represent
 	// the checkout. Its parent may still need them for a submodule digest.
-	revision.TreeUnavailable = err != nil
+	revision.TreeUnavailable = revision.TreeError != ""
 	return revision, nil
 }
 
@@ -242,8 +244,13 @@ func hashRevisionEntry(ctx context.Context, root *os.Root, digest hash.Hash, rec
 	return hashRevisionFile(ctx, root, digest, fields[fieldCount-1])
 }
 
-func hashSubmoduleRevisions(ctx context.Context, root *os.Root, entries []string, digest hash.Hash) (map[string]string, error) {
-	gitlinks := make(map[string]string)
+type checkoutGitlink struct {
+	commit  string
+	problem string
+}
+
+func (r *RequestRevision) hashSubmoduleRevisions(ctx context.Context, root *os.Root, entries []string, digest hash.Hash) (map[string]checkoutGitlink, error) {
+	gitlinks := make(map[string]checkoutGitlink)
 	for _, entry := range entries {
 		_, metadataAndPath, _ := strings.Cut(entry, " ")
 		metadata, path, found := strings.Cut(metadataAndPath, "\t")
@@ -257,14 +264,20 @@ func hashSubmoduleRevisions(ctx context.Context, root *os.Root, entries []string
 			return nil, err
 		}
 		if !initialized {
+			r.MissingSubmodules = true
 			// A deinitialized module leaves an empty directory for its index gitlink.
 			dir, err := root.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 			if err == nil {
 				_, err = dir.Readdirnames(1)
 				dir.Close()
-				if err == io.EOF {
-					gitlinks[path] = strings.TrimSuffix(strings.TrimPrefix(metadata, "160000 "), " 0")
-				}
+			}
+			switch err {
+			case io.EOF:
+				gitlinks[path] = checkoutGitlink{commit: strings.TrimSuffix(strings.TrimPrefix(metadata, "160000 "), " 0")}
+			case nil:
+				gitlinks[path] = checkoutGitlink{problem: "cannot verify a nonempty uninitialized submodule"}
+			default:
+				gitlinks[path] = checkoutGitlink{problem: treeReadProblem("cannot inspect uninitialized submodule", err)}
 			}
 			continue
 		}
@@ -278,7 +291,7 @@ func hashSubmoduleRevisions(ctx context.Context, root *os.Root, entries []string
 		if revision.canMatch() {
 			tree, err := reviewGit(ctx, submodule, []string{"GIT_NO_LAZY_FETCH=1"}, "rev-parse", "--verify", revision.Head+"^{tree}")
 			if err == nil && strings.TrimSpace(tree) == revision.Tree {
-				gitlinks[path] = revision.Head
+				gitlinks[path] = checkoutGitlink{commit: revision.Head}
 			}
 		}
 		if revision.Changes == "" && metadata == "160000 "+revision.Head+" 0" {

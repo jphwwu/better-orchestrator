@@ -97,12 +97,7 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 				return
 			}
 
-			s.approvalSequence++
-			approval := Approval{Operation: request.output.recordedOperation(operation), ID: "approval_" + rand.Text(), Sequence: s.approvalSequence, RequestedAt: time.Now(), State: "denied", Reason: request.output.Text(reason)}
-			request.request.Approvals = append(slices.Clone(request.request.Approvals), approval)
-			if err := s.checkpoint(&request.request); err != nil {
-				log.Printf("record automatic denial %s: %v", approval.ID, err)
-			}
+			s.recordDenialLocked(request, operation, reason)
 		},
 		Resolved: func(serverID string) {
 			s.mu.Lock()
@@ -146,6 +141,15 @@ func (s *Service) approvalObserver(worker *workerRun, request *requestRun) *runt
 				request.request.Approvals[match].ExitCode = exitCode
 			}
 		},
+	}
+}
+
+func (s *Service) recordDenialLocked(request *requestRun, operation runtime.Operation, reason string) {
+	s.approvalSequence++
+	approval := Approval{Operation: request.output.recordedOperation(operation), ID: "approval_" + rand.Text(), Sequence: s.approvalSequence, RequestedAt: time.Now(), State: "denied", Reason: request.output.Text(reason)}
+	request.request.Approvals = append(slices.Clone(request.request.Approvals), approval)
+	if err := s.checkpoint(&request.request); err != nil {
+		log.Printf("record automatic denial %s: %v", approval.ID, err)
 	}
 }
 

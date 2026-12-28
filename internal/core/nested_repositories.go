@@ -1,7 +1,9 @@
 package core
 
 import (
+	"errors"
 	"log"
+	"os"
 	"path/filepath"
 
 	"github.com/jphwwu/better-orchestrator/internal/copilot"
@@ -9,10 +11,18 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
+func (r RequestRevision) submoduleWarning(role string) string {
+	if role != writing || !r.MissingSubmodules {
+		return ""
+	}
+	return "This worktree has uninitialized submodules. Do not initialize them here. " +
+		"Better Orchestrator will quarantine their .git metadata to protect host Git commands. " +
+		"Test the patch in a separate host-managed worktree with initialized submodules."
+}
+
 // nestedRepositoryReason tells the user and the coordinating agent why a
 // worker's nested repository was moved aside.
-const nestedRepositoryReason = "A Git repository inside the worktree carries configuration the worker wrote; " +
-	"git commands in the worktree, including yours, would run it outside the sandbox. " +
+const nestedRepositoryReason = "Git commands could run a nested repository’s configuration outside the sandbox. " +
 	"Better Orchestrator renamed it with the suffix " + sandbox.QuarantineSuffix +
 	", or removed a symbolic link out of the worktree to a repository or to a place where workers can write " +
 	"and left a note in a directory under the link's name with that suffix."
@@ -45,15 +55,26 @@ func (s *Service) quarantineNestedRepositories(run *workerRun, request *requestR
 	}
 
 	moved, err := sandbox.QuarantineNestedRepositories(tree.Path, s.copilotHomes()...)
-	observer := s.approvalObserver(run, request)
+	// Unlike a late runtime denial, the final quarantine still changes
+	// the checkout after cancellation. Keep it in the request history.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, path := range moved {
-		observer.Denied("", runtime.Operation{
-			ItemID: "nested-repository", Kind: "nested repository", Command: path, Cwd: tree.Path,
+		s.recordDenialLocked(request, runtime.Operation{
+			ItemID: "nested-repository", Kind: "nested repository", Command: path,
 			Purpose: "Keep a worker-written Git configuration out of git commands in the worktree",
 			Rights:  "None: the repository was moved aside, or the link removed",
 		}, nestedRepositoryReason)
 	}
-	return err
+	// The scanner can return a joined error with absolute paths and
+	// worker-controlled file names. Neither belongs in a log or reply.
+	if errors.Is(err, os.ErrPermission) {
+		return errors.New("nested repository quarantine incomplete: permission denied")
+	}
+	if err != nil {
+		return errors.New("nested repository quarantine incomplete: could not check or move every entry")
+	}
+	return nil
 }
 
 // copilotHomes are the directories of the Copilot homes of every service of
