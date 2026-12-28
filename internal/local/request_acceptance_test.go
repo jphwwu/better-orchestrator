@@ -178,3 +178,16 @@ func TestInspectionsNeverAskLegacyServicesToRefreshTheIndex(t *testing.T) {
 		t.Fatalf("made %d unsafe requests", legacyReads)
 	}
 }
+
+func TestInspectionDoesNotRepeatAnOlderReaderCheckoutHint(t *testing.T) {
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"request_id":"r","worktree":{"unavailable":"No assigned worktree"},"acceptance":{"ready":false,"blockers":["writing worktree unavailable","no check configured"],"next_action":"Locate the assigned worktree and inspect again."}}`)
+	})}
+	got, err := client.InspectRequestChanges(t.Context(), "r", true)
+	a := got.Acceptance
+	if err != nil || a.Ready || !strings.Contains(a.NextAction, "status r") || !strings.Contains(a.NextAction, "Update") ||
+		strings.Contains(a.NextAction, "assigned worktree") || strings.Contains(strings.Join(a.Blockers, " "), "check configured") {
+		t.Fatalf("older inspection: %+v, %v", a, err)
+	}
+}

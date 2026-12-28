@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
@@ -93,6 +94,11 @@ func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, pa
 	if err == nil && (missingCoverage || missingTransfer || missingCheckout || result.Acceptance.NextAction == "") {
 		result.Acceptance = core.Acceptance{CheckMatch: "unverified", Blockers: []string{"acceptance unavailable"},
 			NextAction: "Update the service and inspect again."}
+	} else if err == nil && result.Worktree.Path == "" && slices.Contains(result.Acceptance.Blockers, "writing worktree unavailable") {
+		// Earlier services applied writer checks to readers. Without a
+		// checkout or a known role, report only what the client can verify.
+		result.Acceptance = core.Acceptance{CheckMatch: "unverified", Blockers: []string{"worker role unavailable"},
+			NextAction: "Inspect status " + requestID + " or MCP request_status. Update the service for a role-specific diagnosis."}
 	}
 	return result, err
 }

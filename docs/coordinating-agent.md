@@ -521,6 +521,8 @@ When Git refreshes its file timestamps while computing a change list or patch, t
 
 For a finished read-only request, `changes REQUEST_ID --patch` and MCP `request_changes` explain in `acceptance.blockers` that the request has no writer worktree. Follow `acceptance.next_action` to read the answer with `reply REQUEST_ID`, `status REQUEST_ID` or MCP `request_status` with that request ID. Inspection leaves receipt and read state unchanged.
 
+If an older service reports a missing writer checkout without identifying a checkout or role, inspect the request status and update the service before relying on its diagnosis.
+
 Inspect a finished writing request with `changes REQUEST_ID --patch` or MCP request_id and patch. It reports committed, staged, unstaged and untracked paths, bounded patches, and test and review evidence without delivering the reply. Refresh before acting: verified evidence matches the current content tree even if identical files were subsequently committed; stale means the tree differs, and unverified means applicability cannot be established. A verified test may still have failed; inspect its result and any skipped or blocked tests separately. See [evidence details](reference.md#use-the-cli-and-the-shared-service).
 
 If either `finished_revision` or `worktree.revision` reports `tree_unavailable`, read that revision's `tree_error`. The former records the failure at completion and the latter describes the current checkout. Even identical HEAD and changes hashes leave `finish_match` unverified in this case. Older records can lack the reason.

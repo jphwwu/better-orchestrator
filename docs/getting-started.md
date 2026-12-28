@@ -82,7 +82,9 @@ Or run the command yourself with the `request_id` of the finished task:
 
 The reviewer only reads; it cannot change your code. It sees the task and the changes, but not the rest of the project. For a review that reads the whole project, your agent can start a [review worker](coordinating-agent.md#choose-how-a-change-is-reviewed) instead. F10 and the writer's conversation show the verdict or findings. Even a clean review leaves a missing or failed check as a blocker. If there are findings, ask your agent to have the writer fix them.
 
-Refresh F10 on the original writer after any review. If acceptance is ready for manual decision and your own checks pass, ask your agent to merge the changes. To merge by hand, run `git merge WORKER_BRANCH` in your own checkout, with the branch name shown in F10.
+Refresh F10 on the writer that ran the check. If you started a second writer because the first had no check, the first request stays blocked. Read the original diff and confirm that the second writer checked that exact commit. A different commit needs a fresh review of its changes.
+
+Merge only when the checked request is ready for a manual decision, your own checks pass and any review findings are resolved. Ask your agent to merge the verified commit. To merge by hand, run `git merge CHECKED_COMMIT` in your own checkout. Replace `CHECKED_COMMIT` with the full `check.revision.head` from the checked request’s `changes` result.
 
 Later you can use several reviewers at once, have findings [double-checked](reference.md#finding-verification), or let the writer [fix them automatically](reference.md#bounded-correction-rounds).
 
