@@ -256,20 +256,7 @@ func (m model) worktreeChangesLines(width int) []string {
 	case data.Unavailable != "":
 		lines = append(lines, clean(data.Unavailable))
 	default:
-		for _, section := range worktreeChangeSections(data) {
-			label := section.label
-			switch {
-			case len(section.changes.Files) == 0:
-				lines = append(lines, label+" · none")
-			case len(section.changes.Files) == 1:
-				lines = append(lines, label+" · "+strconv.QuoteToGraphic(section.changes.Files[0]))
-			default:
-				lines = append(lines, label)
-				for _, file := range section.changes.Files {
-					lines = append(lines, "  "+strconv.QuoteToGraphic(file))
-				}
-			}
-		}
+		lines = append(lines, worktreeFileLines(data, width)...)
 	}
 
 	wrapped := strings.Split(ansi.Hardwrap(strings.Join(lines, "\n"), width, true), "\n")
@@ -324,6 +311,39 @@ func (m model) worktreeReviewLines(worker core.Worker, revision core.RequestRevi
 type worktreeChangeSection struct {
 	label   string
 	changes core.ChangeSet
+}
+
+// Keep short summaries together so inspection evidence and the first
+// patch fit in the same view. A list always starts on its own line.
+func worktreeFileLines(data core.WorktreeChanges, width int) []string {
+	var lines []string
+	canJoin := false
+	for _, section := range worktreeChangeSections(data) {
+		files := section.changes.Files
+		if len(files) > 1 {
+			lines = append(lines, section.label)
+			for _, file := range files {
+				lines = append(lines, "  "+strconv.QuoteToGraphic(file))
+			}
+			canJoin = false
+			continue
+		}
+		value := "none"
+		if len(files) == 1 {
+			value = strconv.QuoteToGraphic(files[0])
+		}
+		summary := section.label + " · " + value
+		if canJoin {
+			joined := lines[len(lines)-1] + "   " + summary
+			if ansi.StringWidth(joined) <= width {
+				lines[len(lines)-1] = joined
+				continue
+			}
+		}
+		lines = append(lines, summary)
+		canJoin = true
+	}
+	return lines
 }
 
 func worktreeChangeSections(data core.WorktreeChanges) []worktreeChangeSection {

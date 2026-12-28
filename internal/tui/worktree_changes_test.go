@@ -11,6 +11,31 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
+func TestWorktreeFileLinesKeepNamesAndBoundaries(t *testing.T) {
+	data := core.WorktreeChanges{
+		Committed: core.ChangeSet{Files: []string{"税込"}},
+		Staged:    core.ChangeSet{Files: []string{"a"}},
+		Unstaged:  core.ChangeSet{Files: []string{"b", "c"}},
+		Untracked: []string{"new\nfile"},
+	}
+	// The two wide characters need four cells. A longer list must
+	// neither share its heading nor take the next section as a file.
+	const first = `Committed · "税込"   Staged · "a"`
+	const rest = "Unstaged\n  \"b\"\n  \"c\"\n" + `Untracked · names only · "new\nfile"`
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{33, first},
+		{32, strings.Replace(first, "   ", "\n", 1)},
+	} {
+		got := strings.Join(worktreeFileLines(data, tc.width), "\n")
+		if got != tc.want+"\n"+rest {
+			t.Errorf("at width %d: %q", tc.width, got)
+		}
+	}
+}
+
 func TestIndependentReviewShowsFindingsAndReviewedRevision(t *testing.T) {
 	m := testModel(120, 40)
 	r := m.data.Requests["r2"]
