@@ -14,7 +14,7 @@ import (
 )
 
 func registerCleanup(mux *http.ServeMux, service *core.Service, actor role) {
-	mux.HandleFunc("GET /workers/{id}/cleanup", func(w http.ResponseWriter, r *http.Request) {
+	previewCleanup := func(w http.ResponseWriter, r *http.Request) {
 		if actor != user {
 			writeError(w, http.StatusForbidden, errors.New("only the TUI can review worktree cleanup"))
 			return
@@ -27,9 +27,11 @@ func registerCleanup(mux *http.ServeMux, service *core.Service, actor role) {
 		}
 
 		writeJSON(w, http.StatusOK, preview)
-	})
+	}
+	mux.HandleFunc("GET /v2/workers/{id}/cleanup", previewCleanup)
+	mux.HandleFunc("GET /workers/{id}/cleanup", previewCleanup)
 
-	mux.HandleFunc("POST /workers/{id}/cleanup/{token}", func(w http.ResponseWriter, r *http.Request) {
+	removeWorktree := func(w http.ResponseWriter, r *http.Request) {
 		if actor != user {
 			writeError(w, http.StatusForbidden, errors.New("only the TUI can remove a reviewed worktree"))
 			return
@@ -42,16 +44,32 @@ func registerCleanup(mux *http.ServeMux, service *core.Service, actor role) {
 		}
 
 		writeJSON(w, http.StatusOK, result)
-	})
+	}
+	mux.HandleFunc("POST /v2/workers/{id}/cleanup/{token}", removeWorktree)
+	mux.HandleFunc("POST /workers/{id}/cleanup/{token}", removeWorktree)
+}
+
+// Older services can remove a dirty checkout even when Git reports it
+// clean. Always require the route with the content check, including after
+// a preview: the service can change between calls. Never retry a legacy POST.
+func worktreeCall[Result any](ctx context.Context, c *Client, method, workerID, action string) (Result, error) {
+	result, err := call[Result](ctx, c, method, "/v2/workers/"+url.PathEscape(workerID)+action, nil)
+	if c.privateSession && errors.Is(err, errOlderService) {
+		return result, errors.New("This private session runs an older build. Save local work, update Better Orchestrator and reopen the MCP session")
+	}
+	return result, err
 }
 
 func (c *Client) PreviewCleanup(ctx context.Context, workerID string) (core.CleanupPreview, error) {
-	return call[core.CleanupPreview](ctx, c, http.MethodGet, "/workers/"+url.PathEscape(workerID)+"/cleanup", nil)
+	return worktreeCall[core.CleanupPreview](ctx, c, http.MethodGet, workerID, "/cleanup")
 }
 
 func (c *Client) RemoveWorktree(ctx context.Context, workerID, token string) (core.CleanupResult, error) {
-	path := "/workers/" + url.PathEscape(workerID) + "/cleanup/" + url.PathEscape(token)
-	return call[core.CleanupResult](ctx, c, http.MethodPost, path, nil)
+	result, err := worktreeCall[core.CleanupResult](ctx, c, http.MethodPost, workerID, "/cleanup/"+url.PathEscape(token))
+	if err == nil && result.Path == "" {
+		return core.CleanupResult{}, errors.New("Worktree removal is unconfirmed. Inspect the checkout before reviewing cleanup again")
+	}
+	return result, err
 }
 
 type archiveCleanupClient struct {

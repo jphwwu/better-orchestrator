@@ -23,7 +23,8 @@ type Client struct {
 	http  *http.Client
 	actor role
 
-	workerOwner core.WorkerOwner
+	workerOwner    core.WorkerOwner
+	privateSession bool
 
 	// restartable lets a call that finds the shared service gone start it
 	// again; see RestartServiceOnLoss.

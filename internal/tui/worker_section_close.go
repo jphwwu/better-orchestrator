@@ -356,7 +356,13 @@ func (m model) sectionCloseWarnings(entry sectionCloseWorker) []string {
 	if entry.pending {
 		return append(warnings, "Checking worktree…")
 	}
-	if entry.err != nil || entry.preview.Head == "" {
+	if entry.err != nil {
+		return append(warnings, "Worktree preview unavailable: "+oneLine(entry.err.Error()))
+	}
+	if entry.preview.Blocked != "" && len(entry.preview.Changes) == 0 && len(entry.preview.Unmerged) == 0 {
+		return append(warnings, oneLine(entry.preview.Blocked))
+	}
+	if entry.preview.Head == "" {
 		warnings = append(warnings, "Worktree preview unavailable")
 	}
 	if len(entry.preview.Changes) > 0 {

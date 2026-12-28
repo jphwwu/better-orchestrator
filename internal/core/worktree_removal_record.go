@@ -19,12 +19,15 @@ type worktreeRemoval struct {
 	Worktree Worktree           `json:"worktree"`
 	Removed  bool               `json:"removed"`
 	Accepted *removalAcceptance `json:"accepted,omitempty"`
+	// Checked is saved with the branch authority only after the final
+	// inspection, immediately before Git can remove the worktree.
+	Checked bool `json:"checked,omitempty"`
 	// BranchRemoved is set once the start branch the acceptance covers is gone.
 	BranchRemoved bool `json:"branch_removed,omitempty"`
 	// BranchKept says why the accepted branch step stays permanently held.
 	BranchKept string `json:"branch_kept,omitempty"`
-	// Failed records a removal that returned an error with the checkout or
-	// registration still present. A later manual removal grants no authority.
+	// Failed records a refused final check or an unsuccessful removal.
+	// A later manual removal grants no authority.
 	Failed bool `json:"failed,omitempty"`
 }
 
@@ -106,7 +109,11 @@ func (s *Service) readWorktreeRemoval(worker Worker) (bool, error) {
 		return false, err
 	}
 
-	// Git may have completed the removal before the service recorded the result.
+	// A missing checkout alone cannot confirm an unchecked acceptance.
+	// Pre-acceptance archive records track absence but grant no authority.
+	if removal.Accepted != nil && (!removal.Checked || removal.Failed) {
+		return removal.Removed, nil
+	}
 	return removal.Removed || worktreeWasRemoved(worker.Worktree), nil
 }
 

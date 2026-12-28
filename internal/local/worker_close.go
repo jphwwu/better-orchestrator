@@ -5,14 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
 )
 
 func registerWorkerClose(mux *http.ServeMux, service *core.Service, actor role) {
-	mux.HandleFunc("POST /workers/{workerID}/close", func(w http.ResponseWriter, r *http.Request) {
+	closeWorker := func(w http.ResponseWriter, r *http.Request) {
 		workerID := r.PathValue("workerID")
 		var result core.CloseResult
 		var err error
@@ -31,7 +30,9 @@ func registerWorkerClose(mux *http.ServeMux, service *core.Service, actor role) 
 		default:
 			writeJSON(w, http.StatusOK, result)
 		}
-	})
+	}
+	mux.HandleFunc("POST /v2/workers/{workerID}/close", closeWorker)
+	mux.HandleFunc("POST /workers/{workerID}/close", closeWorker)
 }
 
 // CloseIdleWorker closes the worker unless it has work to do. A refusal wraps
@@ -44,7 +45,7 @@ func (c *Client) CloseIdleWorker(ctx context.Context, workerID string) error {
 // CloseIdleWorkerResult is CloseIdleWorker that also answers with what became
 // of the worker's worktree.
 func (c *Client) CloseIdleWorkerResult(ctx context.Context, workerID string) (core.CloseResult, error) {
-	result, err := call[core.CloseResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close?idle=true", nil)
+	result, err := c.closeWorker(ctx, workerID, "?idle=true")
 	if prefix := core.ErrWorkerCloseRefused.Error() + ": "; err != nil && strings.HasPrefix(err.Error(), prefix) {
 		return result, fmt.Errorf("%w: %s", core.ErrWorkerCloseRefused, strings.TrimPrefix(err.Error(), prefix))
 	}
@@ -58,15 +59,15 @@ func (c *Client) CloseWorker(ctx context.Context, workerID string) error {
 }
 
 // CloseWorkerResult is CloseWorker that also answers with what became of the
-// worker's worktree. An older service answers {}.
+// worker's worktree.
 func (c *Client) CloseWorkerResult(ctx context.Context, workerID string) (core.CloseResult, error) {
-	return call[core.CloseResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close", nil)
+	return c.closeWorker(ctx, workerID, "")
 }
 
 // CloseOwnedWorker closes an idle worker of this conversation and answers with
 // the worker and where it went. A refusal wraps core.ErrWorkerCloseRefused.
 func (c *Client) CloseOwnedWorker(ctx context.Context, workerID string) (core.CloseResult, error) {
-	result, err := call[core.CloseResult](ctx, c, http.MethodPost, "/workers/"+url.PathEscape(workerID)+"/close", nil)
+	result, err := c.closeWorker(ctx, workerID, "")
 	if prefix := core.ErrWorkerCloseRefused.Error() + ": "; err != nil && strings.HasPrefix(err.Error(), prefix) {
 		reason := strings.TrimPrefix(err.Error(), prefix)
 		err = fmt.Errorf("%w: %s", core.ErrWorkerCloseRefused, reason)
@@ -78,10 +79,13 @@ func (c *Client) CloseOwnedWorker(ctx context.Context, workerID string) (core.Cl
 			err = core.RestartingRefusal(reason)
 		}
 	}
-	if err == nil && result.WorkerID == "" {
-		// An older service answers {}.
-		result.WorkerID = workerID
-	}
+	return result, err
+}
 
+func (c *Client) closeWorker(ctx context.Context, workerID, query string) (core.CloseResult, error) {
+	result, err := worktreeCall[core.CloseResult](ctx, c, http.MethodPost, workerID, "/close"+query)
+	if err == nil && (result.WorkerID == "" || result.WorkerID != workerID) {
+		return core.CloseResult{}, errors.New("Close result is unconfirmed. Check the worker and its checkout before retrying")
+	}
 	return result, err
 }

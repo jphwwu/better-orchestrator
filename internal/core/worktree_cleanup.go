@@ -224,7 +224,7 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 	if err := s.settleWorktree(ctx, review.run, review.running); err != nil {
 		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
 	}
-	if err := verifyWorktree(ctx, tree, workerID); err != nil {
+	if err := verifyCleanupWorktree(ctx, tree, workerID); err != nil {
 		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
 	}
 	lock, err := lockWorktreeForCleanup(tree, unix.O_CREAT)
@@ -261,25 +261,35 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 			return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %s", reason)
 		}
 	}
-	if err := s.writeState(worktreeRemovalFilename(workerID), record); err != nil {
+	// Even a service that predates Checked must leave the branch alone if
+	// the process stops here and somebody else removes the checkout.
+	preliminary := *record.Accepted
+	preliminary.DeleteBranch = false
+	if err := s.writeState(worktreeRemovalFilename(workerID), worktreeRemoval{Worktree: *tree, Accepted: &preliminary}); err != nil {
 		return CleanupResult{}, fmt.Errorf("record worktree removal: %w", err)
 	}
 
-	// A vanished checkout can resolve an uncertain Git result, but never
-	// turn a failed inspection into authority to delete the branch.
-	removalAttempted := false
 	err = removeWorktreeAt(tree.Path, func() error {
 		if err := s.checkMergedUnchanged(ctx, review, tree, record.Accepted); err != nil {
+			return err
+		}
+		if err := verifyCleanupWorktree(ctx, tree, workerID); err != nil {
 			return err
 		}
 		if err := checkRemovalContent(ctx, tree, record.Accepted.Head); err != nil {
 			return err
 		}
-		removalAttempted = true
+		if err := s.updateWorktreeRemoval(review.worker, record.Accepted.Operation, func(current *worktreeRemoval) {
+			current.Checked = true
+			current.Accepted = record.Accepted
+		}); err != nil {
+			return fmt.Errorf("record final worktree check: %w", err)
+		}
+		record.Checked = true
 		_, err := gitOutput(ctx, tree.CommonDir, "--git-dir=.", "worktree", "remove", "--", tree.Path)
 		return err
 	})
-	if !removalAttempted || !worktreeWasRemoved(tree) {
+	if !record.Checked || !worktreeWasRemoved(tree) {
 		if err == nil {
 			err = errors.New("Cannot confirm worktree removal. Inspect the checkout and its Git registration before retrying cleanup")
 		}
@@ -411,7 +421,7 @@ func (s *Service) inspectCleanupFiles(ctx context.Context, worker Worker, skipIg
 	}
 
 	if tree != nil {
-		if err := verifyWorktree(ctx, tree, worker.ID); err != nil {
+		if err := verifyCleanupWorktree(ctx, tree, worker.ID); err != nil {
 			preview.Blocked = err.Error()
 			return preview, nil
 		}
@@ -533,6 +543,13 @@ func cleanupChanges(ctx context.Context, path string, skipIgnored bool) ([]strin
 	}
 
 	return files, nil
+}
+
+func verifyCleanupWorktree(ctx context.Context, tree *Worktree, workerID string) error {
+	if err := verifyWorktree(ctx, tree, workerID); err != nil {
+		return fmt.Errorf("%w. Save local work outside the checkout and verify its owner and Git registration before cleanup", err)
+	}
+	return nil
 }
 
 func verifyWorktree(ctx context.Context, tree *Worktree, workerID string) error {
