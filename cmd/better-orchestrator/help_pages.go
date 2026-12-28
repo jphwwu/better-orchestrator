@@ -54,6 +54,10 @@ service when it is running. Use a session ID to open that session in the TUI.`,
 		summary: "Show workers across sessions as a table.",
 		usage:   []string{"ps [--repo PATH] [--mine] [--run LABEL]"},
 		description: `Show one row per worker from the shared service and running private sessions.
+SHORT ID shows eight characters after worker_. For your shared workers, run
+better-orchestrator list in the same conversation and use the full workers[].id.
+Check the name and repository if two workers share a short ID.
+
 The table includes each worker's state and what needs attention. A request
 that stalled reads "stalled", and a working request whose runtime was silent
 past the silence threshold (2 minutes) adds "· silent 2 min". This command
@@ -85,7 +89,11 @@ report final counts.`,
 		usage:   []string{"wait-worktree WORKER_ID"},
 		description: `Wait for successful startup and verify the current Git checkout. Returns
 worktree_path and branch as JSON. The writer may already be working.
-Repeat this read after a lost response. Use wait REQUEST_ID for the reply.`,
+Repeat this read after a lost response. Use wait REQUEST_ID for the reply.
+
+Use the full worker_id from start or run better-orchestrator list in the same
+conversation and copy the writer's workers[].id. The short ID from ps can
+match several workers.`,
 		examples: []string{"wait-worktree WORKER_ID", "wait-worktree WORKER_ID | jq -r .worktree_path"},
 		guide:    coordinatingHelp,
 	},

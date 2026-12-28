@@ -103,6 +103,19 @@ func run(ctx context.Context, args []string) error {
 		// ps reads the sessions' TUI sockets only, so it must not reach the
 		// coordinator client below, which starts the shared service.
 		return runPS(ctx, args, os.Stdout, time.Now)
+	case "wait-worktree":
+		if len(args) != 1 || args[0] == "" {
+			return commandUsageError(command)
+		}
+		// Full worker IDs start with worker_ followed by a random token.
+		if len([]rune(args[0])) == shortIDCells && !strings.HasPrefix(args[0], "worker_") {
+			return errors.New("ps shows short IDs. Run better-orchestrator list and pass the full workers[].id to wait-worktree")
+		}
+		client, err := sharedClient(ctx)
+		if err != nil {
+			return err
+		}
+		return printJSON(client.WaitForWorktree(ctx, args[0]))
 	case "models":
 		// models talks to OpenCode itself, so like ps it starts no service.
 		return runModels(ctx, args, os.Stdout, openCodeCatalog{})
@@ -202,11 +215,6 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	switch command {
-	case "wait-worktree":
-		if len(args) != 1 || args[0] == "" {
-			return commandUsageError(command)
-		}
-		return printJSON(client.WaitForWorktree(ctx, args[0]))
 	case "start":
 		return runStart(ctx, client, args)
 	case "profile":

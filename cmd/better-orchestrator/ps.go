@@ -86,6 +86,7 @@ func (r psReport) print(out io.Writer, scope *local.RepositoryScope, filter psFi
 		return
 	case len(r.rows) > 0:
 		renderWorkerTable(out, r.rows, isTerminal(out))
+		fmt.Fprintln(out, "Full IDs for shared workers: better-orchestrator list")
 	case r.closed > 0:
 		// The footer describes a run with no open workers.
 	case len(r.missing) > 0:
@@ -382,7 +383,7 @@ func psColumns(rows []workerRow) []psColumn {
 	}
 
 	return []psColumn{
-		column("ID", shortIDCells, 0, false, func(row workerRow) string { return row.id }),
+		column("SHORT ID", shortIDCells, 0, false, func(row workerRow) string { return row.id }),
 		column("NAME", 8, 1, false, func(row workerRow) string { return row.name }),
 		column("RUNTIME", 4, 4, false, func(row workerRow) string { return row.runtime }),
 		column("MODEL", 10, 3, false, func(row workerRow) string { return row.model }),

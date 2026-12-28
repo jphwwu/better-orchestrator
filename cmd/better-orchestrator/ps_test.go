@@ -184,7 +184,7 @@ func cellsOf(line string) []string { return cellPattern.FindAllString(line, -1) 
 func workerNames(out *bytes.Buffer) []string {
 	var names []string
 	for _, line := range psLines(out) {
-		if cells := cellsOf(line); len(cells) == 8 && cells[0] != "ID" {
+		if cells := cellsOf(line); len(cells) == 8 && cells[0] != "SHORT ID" {
 			names = append(names, cells[1])
 		}
 	}
@@ -219,7 +219,7 @@ func TestWorkerTablePrintsOneAlignedLinePerWorker(t *testing.T) {
 	checkTable(t, lines, 3)
 
 	want := [][]string{
-		{"ID", "NAME", "RUNTIME", "MODEL", "REPOSITORY", "STATE", "TIME", "NEEDS"},
+		{"SHORT ID", "NAME", "RUNTIME", "MODEL", "REPOSITORY", "STATE", "TIME", "NEEDS"},
 		{"AAAAAAAA", "durations", "Codex", "gpt-6.2-sol", "durations", "● working", "0:41", "—"},
 		{"BBBBBBBB", "net-probe", "OpenCode", "go/minimax-m4", "net-probe", "○ ready, read", "—", "—"},
 		{"CCCCCCCC", "review-07", "Codex", "default", "review", "◉ awaiting approval", "2:00", "approval"},
@@ -228,6 +228,30 @@ func TestWorkerTablePrintsOneAlignedLinePerWorker(t *testing.T) {
 		if got := cellsOf(line); !slices.Equal(got, want[index]) {
 			t.Errorf("line %d = %q, want the cells %q", index+1, got, want[index])
 		}
+	}
+}
+
+func TestWaitWorktreeRejectsShortIDWithoutAService(t *testing.T) {
+	stdout, stderr, status := runTestCLI(t, "wait-worktree", "AAAAAAAA")
+	if status != 1 || stdout != "" || !strings.Contains(stderr, "better-orchestrator list") {
+		t.Fatalf("short ID exited %d, stdout %q, stderr %q", status, stdout, stderr)
+	}
+}
+
+func TestPSMineShowsTheListCommandForCollidingShortIDs(t *testing.T) {
+	filter := psFilter{mine: true, ownerID: "mine"}
+	data := core.Snapshot{Workers: []core.Worker{
+		{ID: "worker_AAAAAAAA1111", Role: "writing", WorkerIdentity: core.WorkerIdentity{Name: "first"}, WorkerOwner: core.WorkerOwner{OwnerID: "mine"}},
+		{ID: "worker_AAAAAAAA2222", Role: "writing", WorkerIdentity: core.WorkerIdentity{Name: "second"}, WorkerOwner: core.WorkerOwner{OwnerID: "mine"}},
+		{ID: "worker_AAAAAAAA3333", Role: "writing", WorkerIdentity: core.WorkerIdentity{Name: "foreign"}, WorkerOwner: core.WorkerOwner{OwnerID: "other"}},
+	}}
+	var report psReport
+	report.addSnapshot(data, nil, filter, psNow)
+	var out bytes.Buffer
+	report.print(&out, nil, filter)
+	if strings.Count(out.String(), "AAAAAAAA") != 2 || strings.Contains(out.String(), "foreign") ||
+		!strings.Contains(out.String(), "better-orchestrator list") {
+		t.Fatalf("ps --mine = %q", out.String())
 	}
 }
 
@@ -345,7 +369,10 @@ func TestPSPrintsTheWorkersOfTheSharedServiceAndOfEverySession(t *testing.T) {
 	}
 
 	lines := psLines(&out)
-	checkTable(t, lines, 4)
+	if len(lines) != 6 || !strings.Contains(lines[5], "better-orchestrator list") {
+		t.Fatalf("want a table of four workers and a full ID hint: %q", lines)
+	}
+	checkTable(t, lines[:5], 4)
 	if want := []string{"durations", "net-probe", "review-07", "private"}; !slices.Equal(workerNames(&out), want) {
 		t.Errorf("ps lists %v, want %v", workerNames(&out), want)
 	}
