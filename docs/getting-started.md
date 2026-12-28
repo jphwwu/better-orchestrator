@@ -12,9 +12,9 @@ Run `better-orchestrator doctor` to check the setup. The last line should say "E
 
 For several independent changes, [guide a run](coordinating-agent.md#guide-a-run) from a single JSON plan.
 
-Give your coordinating agent the absolute path to a disposable Git repository with an initial commit and a README. For example, send this prompt, substituting your repository path for `~/src/acme-api`.
+Give your coordinating agent the absolute path to a disposable Git repository with an initial commit and a plain-text README.md that has no Quick Start section yet. For example, send this prompt, substituting your repository path for `~/src/acme-api`.
 
-> Use Better Orchestrator to start a Codex writing worker in `~/src/acme-api`. Ask it to add a Quick Start section to README.md, ask me which example command to show, and commit its changes. Give me the command to watch it.
+> Use Better Orchestrator to start a Codex writing worker in `~/src/acme-api`. Ask it to add a Quick Start section to README.md, ask me which example command to show, and commit its changes. Configure `grep -Fxq '## Quick Start' README.md` as the writer's check when you start it. Give me the command to watch it.
 
 A writing worker gets a [worktree](../GLOSSARY.md#roles), a separate checkout on its own branch. The agent should return a worker receipt and a command for opening the TUI.
 
@@ -22,6 +22,7 @@ To start the worker from the command line, run the following in the shell where 
 
 ```sh
 "$BO_BIN" start --runtime codex --role writing --repo "$HOME/src/acme-api" --name "Quick start" \
+  --check "grep -Fxq '## Quick Start' README.md" \
   --task "Add a Quick Start section to README.md. Ask which example command to show, then commit your changes."
 ```
 
@@ -39,7 +40,7 @@ When a worker streams thinking, a collapsed **Thinking** line shows the latest l
 
 ## 4. Answer when needed
 
-A [worker question](../GLOSSARY.md#conversations-and-history) asks you for input. The worker shows `◉` and the session tab counts it. Press F3 to jump to the next item that needs you or F4 to open the selected worker's question. Use ↑/↓ to pick an answer, then press Enter. Esc leaves the question pending. You can configure notifications and sound in F9.
+A [worker question](../GLOSSARY.md#conversations-and-history) asks you for input. The worker shows `◉` and the session tab counts it. Press F3 to jump to the next item that needs you or F4 to open the selected worker's question. Use ↑/↓ to pick an answer, then press Enter. For a free-text question, type the command you use to start your project and press Enter. Esc leaves the question pending. You can configure notifications and sound in F9.
 
 ![Worker question asking which command the Quick Start should show, with two options and an Enter to send hint](images/answer.png)
 
@@ -51,11 +52,25 @@ A writing worker started with `--ask-approvals` can also request permission for 
 
 ![Completed Docs update worker with an unread reply about the README change and commit](images/result.png)
 
-Press F10 to see the branch, file changes, and recorded tests and review evidence. Press R to refresh and Esc to go back. If the view says `Latest test · unavailable`, check the change yourself. A coordinating agent can inspect the same evidence with `request_changes` or `better-orchestrator changes REQUEST_ID --patch` on the shared service.
+After the worker finishes, press F10 to see the branch, changes and evidence. Press R to refresh and Esc to go back. Ask your agent to inspect the same evidence with `request_changes`. If you used the CLI, replace `REQUEST_ID` with the ID from the receipt.
+
+```sh
+"$BO_BIN" changes REQUEST_ID --patch
+```
+
+Better Orchestrator runs the check in the writer's worktree after the task. Look at **Acceptance** in F10 and `acceptance.ready` in `changes`. Even a `completed` request can be blocked.
+
+- **Check passed (revision verified)** means the check passed on the current revision. With no other blockers, F10 shows **Acceptance · ready for manual decision** and `acceptance.ready` is `true`.
+- **Check failed** means the command failed, for example because the heading is missing. F10 shows **Acceptance · blocked** and `changes` lists `check failed` in `acceptance.blockers`. Ask the same writer to fix the README and commit the fix. The service runs the check again after that follow-up.
+- **Check missing** also blocks acceptance. If the blocker is `check missing`, ask the writer to inspect the final commit in a new request to run the configured check again. If it is `no check configured`, start a new writing worker with the check from step 2 and `--base WORKER_BRANCH` (MCP `base`) set to the original branch. Ask it to inspect the final commit without editing files.
+
+After a new request, refresh F10 on that writer or run `changes` with the new request ID. Follow `acceptance.next_action` for any remaining blockers.
 
 ## 6. Review and merge
 
-Let a second, independent worker check the changes before you merge them. Ask your agent:
+The check only looks for an exact line, `## Quick Start`, anywhere in README.md. Read the diff and confirm that the heading introduces a real section, the example matches your answer and the command works as described.
+
+For an optional independent review, ask your agent:
 
 > Let a Codex worker review these changes.
 
@@ -65,9 +80,9 @@ Or run the command yourself with the `request_id` of the finished task:
 "$BO_BIN" review REQUEST_ID --reviewer-runtime codex
 ```
 
-The reviewer only reads; it cannot change your code. It sees the task and the changes, but not the rest of the project. For a review that reads the whole project, your agent can start a [review worker](coordinating-agent.md#choose-how-a-change-is-reviewed) instead. Its verdict appears in the writer's conversation and under F10: **clean**, or a list of findings. Look at the test results as well, because a clean review does not mean that the tests passed. If there are findings, ask your agent to have the writer fix them.
+The reviewer only reads; it cannot change your code. It sees the task and the changes, but not the rest of the project. For a review that reads the whole project, your agent can start a [review worker](coordinating-agent.md#choose-how-a-change-is-reviewed) instead. F10 and the writer's conversation show the verdict or findings. Even a clean review leaves a missing or failed check as a blocker. If there are findings, ask your agent to have the writer fix them.
 
-When you are happy with the changes, ask your agent to merge them. To merge by hand, run `git merge WORKER_BRANCH` in your own checkout, with the branch name shown in F10.
+Refresh F10 on the original writer after any review. If acceptance is ready for manual decision and your own checks pass, ask your agent to merge the changes. To merge by hand, run `git merge WORKER_BRANCH` in your own checkout, with the branch name shown in F10.
 
 Later you can use several reviewers at once, have findings [double-checked](reference.md#finding-verification), or let the writer [fix them automatically](reference.md#bounded-correction-rounds).
 
