@@ -161,6 +161,17 @@ func captureReviewSnapshot(ctx context.Context, w Worker, revision RequestRevisi
 		source.current = func() RequestRevision { return worktreeRevision(ctx, w.Worktree, w.ID) }
 	}
 	snapshot := finishSnapshot(ctx, capture, changes, revision, source, options)
+	if snapshot.Incomplete == "" && !snapshot.hasChanges() {
+		// An empty patch cannot support a review of a hidden local edit.
+		dirty := revision.uncommitted(ctx, source.checkout)
+		switch {
+		case dirty == nil:
+			snapshot.Incomplete = "Empty patch. Cannot verify local files against HEAD. Inspect the worktree before review."
+		case *dirty:
+			snapshot.Incomplete = "Empty patch. Local files or executable modes differ from HEAD. Preserve the worktree and commit intended changes before review."
+		}
+		snapshot.sourceProblem = snapshot.Incomplete
+	}
 	if snapshot.Incomplete == "" {
 		snapshot.captureStandards(ctx, source.checkout, task)
 	}

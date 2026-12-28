@@ -339,10 +339,11 @@ func (s *Service) backendRequest(run *workerRun, request *requestRun, checkout s
 	if warning := request.request.Revision.submoduleWarning(snapshot.Role); warning != "" {
 		reviewInstructions += warning + "\n\n"
 	}
+	task := workerReadPathsNotice(snapshot) + reviewInstructions + request.request.Task + runSentNowNotes(request.request)
 	req := worker.Request{
 		WorkerID:       snapshot.ID,
 		RequestID:      request.request.RequestID,
-		Task:           request.request.Revision.task(workerReadPathsNotice(snapshot) + reviewInstructions + request.request.Task + runSentNowNotes(request.request)),
+		Task:           request.request.Revision.task(task, request.startDirty),
 		Service:        s.context,
 		Cancel:         request.cancelContext,
 		Descriptor:     descriptor,
