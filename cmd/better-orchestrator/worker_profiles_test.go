@@ -221,9 +221,9 @@ func TestCLICorrectionRoundsRequirePositiveInteger(t *testing.T) {
 	}
 }
 
-func (s *profileTestStarter) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
+func (s *profileTestStarter) Start(_ context.Context, input core.StartInput) (core.StartReceipt, error) {
 	s.start = input
-	return core.Receipt{}, nil
+	return core.StartReceipt{}, nil
 }
 
 func (s *profileTestStarter) PreviewWorkerStart(_ context.Context, input core.WorkerStartOptions) (core.WorkerStartPreview, error) {

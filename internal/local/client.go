@@ -90,28 +90,35 @@ func clientForDirectory(dir string, actor role) *Client {
 	return &Client{http: &http.Client{Transport: transport}, actor: actor}
 }
 
-func (c *Client) Start(ctx context.Context, input core.StartInput) (core.Receipt, error) {
+func (c *Client) Start(ctx context.Context, input core.StartInput) (core.StartReceipt, error) {
 	if input.Repository != "" {
 		absolute, err := filepath.Abs(input.Repository)
 		if err != nil {
-			return core.Receipt{}, err
+			return core.StartReceipt{}, err
 		}
 		input.Repository = absolute
 	}
 
-	if input.Reviewer.MayReview(input.Profile, input.NoReview, input.Task) {
-		return c.submit(ctx, "/v5/workers", input)
+	path := "/workers"
+	switch {
+	case input.Reviewer.MayReview(input.Profile, input.NoReview, input.Task):
+		path = "/v5/workers"
+	case input.RequiredCases != nil:
+		path = "/v4/workers"
+	case input.RunBudget != nil:
+		path = "/v3/workers"
+	case input.ProjectOnly:
+		path = "/v2/workers"
 	}
-	if input.RequiredCases != nil {
-		return c.submit(ctx, "/v4/workers", input)
+	body, err := json.Marshal(input)
+	if err != nil {
+		return core.StartReceipt{}, err
 	}
-	if input.RunBudget != nil {
-		return c.submit(ctx, "/v3/workers", input)
-	}
-	if input.ProjectOnly {
-		return c.submit(ctx, "/v2/workers", input)
-	}
-	return c.submit(ctx, "/workers", input)
+	return call[core.StartReceipt](ctx, c, http.MethodPost, path, bytes.NewReader(body))
+}
+
+func (c *Client) WaitForWorktree(ctx context.Context, workerID string) (core.ReadyWorktree, error) {
+	return call[core.ReadyWorktree](ctx, c, http.MethodGet, "/workers/"+url.PathEscape(workerID)+"/wait-worktree", nil)
 }
 
 func (c *Client) Submit(ctx context.Context, input core.SubmitInput) (core.Receipt, error) {

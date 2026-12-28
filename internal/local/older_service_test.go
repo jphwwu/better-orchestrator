@@ -28,6 +28,10 @@ func TestClientMethodsAnswerTheUpdateHintOnAServiceWithoutTheirRoute(t *testing.
 			_, err := c.Start(ctx, core.StartInput{Repository: "/repo", Task: "x"})
 			return err
 		}},
+		{"wait for worktree", coordinator, func(c *Client, ctx context.Context) error {
+			_, err := c.WaitForWorktree(ctx, "worker_1")
+			return err
+		}},
 		{"submit", coordinator, func(c *Client, ctx context.Context) error {
 			_, err := c.Submit(ctx, core.SubmitInput{WorkerID: "worker_1", Task: "x"})
 			return err

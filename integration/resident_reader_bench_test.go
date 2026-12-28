@@ -164,7 +164,7 @@ func benchmarkResidentReaders(b *testing.B, n int, window time.Duration) {
 			b.Fatal(err)
 		}
 		r.id = receipt.WorkerID
-		if err := r.receive(h, receipt, "Saved the fixture detail."); err != nil {
+		if err := r.receive(h, receipt.Receipt, "Saved the fixture detail."); err != nil {
 			b.Fatal(err)
 		}
 	}

@@ -19,7 +19,7 @@ import (
 )
 
 type workerStarter interface {
-	Start(context.Context, core.StartInput) (core.Receipt, error)
+	Start(context.Context, core.StartInput) (core.StartReceipt, error)
 	PreviewWorkerStart(context.Context, core.WorkerStartOptions) (core.WorkerStartPreview, error)
 }
 
@@ -175,7 +175,7 @@ func runStart(ctx context.Context, client workerStarter, args []string) error {
 	}
 
 	receipt, err := client.Start(ctx, input)
-	return printJSON(startResult{Receipt: receipt, TUICommand: local.TUICommand("", repositoryRoot(input.Repository))}, err)
+	return printJSON(startResult{StartReceipt: receipt, TUICommand: local.TUICommand("", repositoryRoot(input.Repository))}, err)
 }
 
 func startFlags(input *core.StartInput) (*flag.FlagSet, *bool) {

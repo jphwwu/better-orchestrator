@@ -51,6 +51,7 @@ The [command-line interface (CLI)](../GLOSSARY.md#roles) uses the shared service
 | --- | --- |
 | `tui` | Open the supervision screen. |
 | `start` | Start a worker and print its receipt. |
+| `wait-worktree` | Get a writer’s verified checkout path and branch. |
 | `sessions` | List running sessions. |
 | `ps` | Show workers across running sessions and the shared service. |
 | `list` | List shared-service workers. |

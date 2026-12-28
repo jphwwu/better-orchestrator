@@ -257,11 +257,11 @@ func (c *profileTestCoordinator) StartIndependentReview(_ context.Context, input
 	return core.Receipt{WorkerID: "reviewer", RequestID: "review"}, nil
 }
 
-func (c *profileTestCoordinator) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
+func (c *profileTestCoordinator) Start(_ context.Context, input core.StartInput) (core.StartReceipt, error) {
 	c.started = input
 	receipt := core.Receipt{WorkerID: "fixture-worker", RequestID: "fixture-request", Runtime: core.RuntimeCodex}
 	receipt.Model = input.Model
-	return receipt, nil
+	return core.StartReceipt{Receipt: receipt}, nil
 }
 
 func callProfileTool[Result any](t *testing.T, session *mcp.ClientSession, name string, args any) Result {

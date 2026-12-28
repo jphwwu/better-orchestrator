@@ -118,7 +118,7 @@ func startReaderBenchmark(b *testing.B, runtime core.Runtime, readers int, lifet
 		if err != nil {
 			b.Fatal(err)
 		}
-		bench.wait(b, receipt)
+		bench.wait(b, receipt.Receipt)
 		workers = append(workers, receipt.WorkerID)
 	}
 	return bench, workers

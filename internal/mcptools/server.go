@@ -56,7 +56,8 @@ func (input waitInput) requestIDs() ([]string, error) {
 type Coordinator interface {
 	workerProfiles
 	githubPROperations
-	Start(context.Context, core.StartInput) (core.Receipt, error)
+	Start(context.Context, core.StartInput) (core.StartReceipt, error)
+	WaitForWorktree(context.Context, string) (core.ReadyWorktree, error)
 	Submit(context.Context, core.SubmitInput) (core.Receipt, error)
 	SubmitRun(context.Context, core.SubmitInput) (core.RunSubmitResult, error)
 	List(ctx context.Context, all bool) (core.WorkerList, error)
@@ -169,10 +170,17 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			}
 			return nil, result, nil
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "start_worker", Description: "Start a worker in a Git checkout using codex (default), opencode, claude-code or copilot. Copilot CLI requires a stored copilot login and gives worker commands no network or localhost access. Prefer one worker per model for ordinary use. Prefer a Codex family such as astra in the worker, reviewer or verifier model field to select its newest catalog version. Use a full ID to pin a version. Use a named profile for defaults and preview_worker_start to inspect the resolved settings. Set no_questions to have the worker proceed on its own and state assumptions, with automatic responses to supported structured questions. Set required_cases at start to check exact output independently on each writer revision and joint tree. Set check_commands on a writing worker to have the service run commands such as a compile in the host sandbox after each request and before any review; a failed check goes back to the writer as a correction within correction_rounds, and the result is the request check. Set env_file and allow_localhost on a writing worker to give the commands the service runs itself (the check, and the host sandbox runs of Claude Code and OpenCode) the variables of an env file and TCP to localhost on those ports, for a test database you start yourself. Set simulator_tests on a Codex writing worker to give it the worktree_simulator_test tool: the service runs the xcodebuild test commands .better-orchestrator/simulator-tests in the base commit lists on a simulator, in its host sandbox without network, with a heavy-command slot; the list needs no confirmation. OpenCode models and efforts, also of reviewers and the verifier, are checked over ACP when the worker starts, so a rejected one fails the start. A family such as astra works only with Codex; with OpenCode or Copilot give a full ID, and a bare family is refused with the matching full IDs from the catalog. A runtime that is not installed is refused with the installed, signed-in runtimes; list_models shows their models."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, input core.StartInput) (*mcp.CallToolResult, core.Receipt, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "start_worker", Description: "Start a worker in a Git checkout using codex (default), opencode, claude-code or copilot. Copilot CLI requires a stored copilot login and gives worker commands no network or localhost access. A writer receipt records worktree_state pending at admission. Use wait_for_worktree with worker_id for a verified path and branch. Prefer one worker per model for ordinary use. Prefer a Codex family such as astra in the worker, reviewer or verifier model field to select its newest catalog version. Use a full ID to pin a version. Use a named profile for defaults and preview_worker_start to inspect the resolved settings. Set no_questions to have the worker proceed on its own and state assumptions, with automatic responses to supported structured questions. Set required_cases at start to check exact output independently on each writer revision and joint tree. Set check_commands on a writing worker to have the service run commands such as a compile in the host sandbox after each request and before any review; a failed check goes back to the writer as a correction within correction_rounds, and the result is the request check. Set env_file and allow_localhost on a writing worker to give the commands the service runs itself (the check, and the host sandbox runs of Claude Code and OpenCode) the variables of an env file and TCP to localhost on those ports, for a test database you start yourself. Set simulator_tests on a Codex writing worker to give it the worktree_simulator_test tool: the service runs the xcodebuild test commands .better-orchestrator/simulator-tests in the base commit lists on a simulator, in its host sandbox without network, with a heavy-command slot; the list needs no confirmation. OpenCode models and efforts, also of reviewers and the verifier, are checked over ACP when the worker starts, so a rejected one fails the start. A family such as astra works only with Codex; with OpenCode or Copilot give a full ID, and a bare family is refused with the matching full IDs from the catalog. A runtime that is not installed is refused with the installed, signed-in runtimes; list_models shows their models."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input core.StartInput) (*mcp.CallToolResult, core.StartReceipt, error) {
 			receipt, err := coordinator.Start(ctx, input)
 			return nil, receipt, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_worktree", Description: "Wait for a writing worker to start and verify its current Git checkout. Returns worktree_path and branch. The writer may already be working. Repeat after a lost response. Use wait_for_reply separately for the request result."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
+			WorkerID string `json:"worker_id" jsonschema:"Writer ID returned by start_worker"`
+		}) (*mcp.CallToolResult, core.ReadyWorktree, error) {
+			tree, err := coordinator.WaitForWorktree(ctx, input.WorkerID)
+			return nil, tree, err
 		})
 	addSubmitTool(server, coordinator)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_workers", Description: "List orchestrator workers, their model settings, their current activity, a summary of any pending question, and the label of the conversation that owns each. In the shared service the list holds only this conversation's workers; set all to list every worker of the service. latest_check_status gives the latest check outcome when available, including for closed workers. Inspect request_status for commands before accepting a completed request. latest_request_cost is the cost record of the worker's latest request (see request_status); usage stays the worker's session total. Set closed to find the newest 50 closed workers instead, with their run labels, request IDs, latest request status, and recorded close times. omitted counts additional matches."},
@@ -334,11 +342,15 @@ type InProcess struct {
 	SessionID string
 }
 
-func (p InProcess) Start(_ context.Context, input core.StartInput) (core.Receipt, error) {
+func (p InProcess) Start(_ context.Context, input core.StartInput) (core.StartReceipt, error) {
 	if input.RunBudget != nil {
 		input.WorkerOwner.OwnerID = p.SessionID
 	}
-	return p.Service.Start(input)
+	return p.Service.StartForCoordinator(input)
+}
+
+func (p InProcess) WaitForWorktree(ctx context.Context, workerID string) (core.ReadyWorktree, error) {
+	return p.Service.WaitForWorktree(ctx, workerID, p.SessionID)
 }
 
 func (p InProcess) Submit(_ context.Context, input core.SubmitInput) (core.Receipt, error) {
