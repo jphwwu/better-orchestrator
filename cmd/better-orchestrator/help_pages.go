@@ -80,6 +80,15 @@ report final counts.`,
 		examples: []string{"ps", "ps --repo .", "ps --mine --run \"Release audit\""},
 		guide:    gettingStarted,
 	},
+	"wait-worktree": {
+		summary: "Wait for a writer's assigned checkout.",
+		usage:   []string{"wait-worktree WORKER_ID"},
+		description: `Wait for successful startup and verify the current Git checkout. Returns
+worktree_path and branch as JSON. The writer may already be working.
+Repeat this read after a lost response. Use wait REQUEST_ID for the reply.`,
+		examples: []string{"wait-worktree WORKER_ID", "wait-worktree WORKER_ID | jq -r .worktree_path"},
+		guide:    coordinatingHelp,
+	},
 	"start": {
 		summary: "Start a worker or preview its settings.",
 		usage:   []string{"start --repo PATH (--task TEXT or --task-file PATH) [options]", "start --preview [options]"},
@@ -87,7 +96,8 @@ report final counts.`,
 A writing worker gets a dedicated worktree based on the checkout's committed
 HEAD, or on the commit --base REF names. A read-only worker can review what
 changed against any ref with --diff-base REF. Use the receipt's worker and
-request IDs for follow-ups and results.`,
+request IDs for follow-ups and results. A writer receipt records worktree_state
+pending. Use wait-worktree WORKER_ID for its path and branch.`,
 		options: `Task and worker
   --repo PATH        Git checkout. Required for a start.
   --task TEXT        Nonblank task. Choose this or --task-file.

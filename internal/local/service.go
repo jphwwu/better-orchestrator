@@ -354,6 +354,14 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			}
 			writeJSON(w, http.StatusOK, result)
 		})
+		mux.HandleFunc("GET /workers/{workerID}/wait-worktree", func(w http.ResponseWriter, r *http.Request) {
+			result, err := service.WaitForWorktree(r.Context(), r.PathValue("workerID"), requestWorkerOwner(r).OwnerID)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
+		})
 		registerWorkerProfiles(mux, service)
 	}
 	registerApprovals(mux, service, actor)
@@ -393,7 +401,7 @@ func serverFor(service *core.Service, actor role) *http.Server {
 			return
 		}
 		input.WorkerOwner = requestWorkerOwner(r)
-		receipt, err := service.Start(input)
+		receipt, err := service.StartForCoordinator(input)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return

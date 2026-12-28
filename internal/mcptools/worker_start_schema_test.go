@@ -38,7 +38,8 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 	expected := map[string]string{
 		"review_request":         "2b3b13acb1f56c73286796ccf64fa678557b5e6723573e035043dde79c31efa2",
 		"request_changes":        "a9af4a8a859730d4a0a365d06ad257920d1c76d4848331a8567e3970859a512f",
-		"start_worker":           "05fb733bfc52aef96254abc3fcb502baaa37bf09183b6d3695868b0fc859371a",
+		"start_worker":           "05f696a56e4ff940bc0f71e79e4583464dc422fdcaea2e43bc366ae78c50a85d",
+		"wait_for_worktree":      "0373348a35aab66281f3f23fae00b98334c0d33a510f53c20f929a6aa1b55639",
 		"preview_worker_start":   "e65f578e9ca700bf1e72d3c84020ca495b721bd8c1954b56f9296ec2122f0b65",
 		"save_worker_profile":    "cc0add2a4ebc74599cfa4dd70724e3a5e2448881c781ab1c4034191e9b5b1b8a",
 		"edit_worker_profile":    "cc0add2a4ebc74599cfa4dd70724e3a5e2448881c781ab1c4034191e9b5b1b8a",

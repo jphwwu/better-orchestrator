@@ -202,6 +202,11 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	switch command {
+	case "wait-worktree":
+		if len(args) != 1 || args[0] == "" {
+			return commandUsageError(command)
+		}
+		return printJSON(client.WaitForWorktree(ctx, args[0]))
 	case "start":
 		return runStart(ctx, client, args)
 	case "profile":
@@ -1018,7 +1023,7 @@ func reviewFlags(input *core.ReviewRequestInput) *flag.FlagSet {
 // startResult is the receipt of a started worker plus the command that opens
 // the TUI on the worker's repository, ready to hand to the user.
 type startResult struct {
-	core.Receipt
+	core.StartReceipt
 	TUICommand string `json:"tui_command"`
 }
 

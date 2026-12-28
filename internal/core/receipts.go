@@ -156,3 +156,25 @@ func (s *Service) receiptRuntimeLocked(workerID string) Runtime {
 
 	return RuntimeCodex
 }
+
+// StartReceipt records admission, including on a submission retry. Keep the
+// worktree state off follow-ups, request history and other receipt schemas.
+type StartReceipt struct {
+	Receipt
+	WorktreeState string `json:"worktree_state,omitempty"`
+}
+
+func (s *Service) StartForCoordinator(input StartInput) (StartReceipt, error) {
+	receipt, err := s.Start(input)
+	if err != nil {
+		return StartReceipt{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := StartReceipt{Receipt: receipt}
+	// The recorded worker also covers profiles, retries and failed starts.
+	if s.recoveryWorkerLocked(receipt.WorkerID).Role == writing {
+		result.WorktreeState = "pending"
+	}
+	return result, nil
+}
