@@ -1,18 +1,16 @@
 package runtimeowner
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
@@ -48,18 +46,21 @@ func validTemporary(record Record) bool {
 
 func (d Temporary) check() error {
 	id, err := identify(d.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.ErrNotExist
+	}
 	if err != nil {
-		return err
+		return errors.New("cannot verify the recorded private directory; check its ownership, access and path for links")
 	}
 	if id != d.ID {
-		return fmt.Errorf("%s was replaced; compare its identity and inspect its contents before removing it", d.Path)
+		return errors.New("the private directory was replaced; compare its identity and inspect its contents before removing it")
 	}
 	info, err := os.Lstat(d.Path)
 	if err != nil {
 		return err
 	}
 	if mode := info.Mode().Perm(); mode != 0o500 && mode != 0o700 {
-		return fmt.Errorf("%s is no longer private (permissions %04o)", d.Path, mode)
+		return fmt.Errorf("directory is no longer private (permissions %04o)", mode)
 	}
 	return nil
 }
@@ -128,6 +129,10 @@ func collect(ctx context.Context, dir, id string, unused func() bool) error {
 		return nil
 	}
 	if err := removeTemporary(ctx, *record.Temporary); err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			err = fmt.Errorf("check access to the recorded directory before retrying (%s: %w)", pathErr.Op, pathErr.Err)
+		}
 		return fmt.Errorf("keep the private directory of %s attempt %s: %w", record.Runtime, id, err)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -170,9 +175,21 @@ func removeTemporary(ctx context.Context, d Temporary) error {
 		return err
 	}
 	if !os.SameFile(info, current) {
-		return fmt.Errorf("%s changed during cleanup", d.Path)
+		return errors.New("private directory changed during cleanup")
 	}
 	if err := d.check(); err != nil {
+		return err
+	}
+	// lsof +D does not cross mount points. Recheck the directory tree
+	// before changing permissions, including mounts added during the scan.
+	currentDirs, err := inspectTemporary(d.Path)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(directories, currentDirs) {
+		return errors.New("directory tree changed during cleanup; let cleanup retry")
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	for _, path := range directories {
@@ -181,6 +198,9 @@ func removeTemporary(ctx context.Context, d Temporary) error {
 		}
 	}
 	if err := d.check(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return parent.RemoveAll(name)
@@ -194,11 +214,8 @@ func inspectTemporary(directory string) ([]string, error) {
 	defer root.Close()
 	for _, name := range []string{".git", "HEAD"} {
 		if _, err := root.Lstat(name); !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("%s may contain Git work; inspect the repository before cleaning up", directory)
+			return nil, errors.New("private directory may contain Git work; inspect the repository before cleaning up")
 		}
-	}
-	if repo := sandbox.NestedRepository(directory); repo != "" {
-		return nil, fmt.Errorf("%s may contain Git work; inspect the repository before cleaning up", repo)
 	}
 	info, err := root.Stat(".")
 	if err != nil {
@@ -215,33 +232,16 @@ func inspectTemporary(directory string) ([]string, error) {
 			return err
 		}
 		if info.Sys().(*syscall.Stat_t).Dev != device {
-			return fmt.Errorf("%s contains a mounted directory at %s", directory, path)
+			return errors.New("private directory contains a mounted directory; check the mount before retrying")
 		}
 		directories = append(directories, path)
 		return nil
 	})
-	return directories, err
-}
-
-// Use the system binary and require an unambiguous answer. lsof returns one
-// with no output when a selection matched no open files.
-var checkTemporaryAccess = func(ctx context.Context, path string) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	binary := "/usr/sbin/lsof"
-	if runtime.GOOS == "linux" {
-		binary = "/usr/bin/lsof"
+	if err != nil {
+		return nil, err
 	}
-	var diagnostics bytes.Buffer
-	command := exec.CommandContext(ctx, binary, "-nP", "-F", "p", "+D", path)
-	command.Stderr = &diagnostics
-	output, err := command.Output()
-	if len(output) != 0 {
-		return fmt.Errorf("%s is in use; inspect it with lsof +D %q", path, path)
+	if sandbox.NestedRepository(directory) != "" {
+		return nil, errors.New("private directory may contain Git work; inspect the repository before cleaning up")
 	}
-	var exit *exec.ExitError
-	if ctx.Err() == nil && diagnostics.Len() == 0 && errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return nil
-	}
-	return fmt.Errorf("could not rule out open files in %s; inspect it with lsof +D %q (%v %s)", path, path, err, strings.TrimSpace(diagnostics.String()))
+	return directories, nil
 }
