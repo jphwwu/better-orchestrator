@@ -131,7 +131,8 @@ func TestRequestAcceptanceExplainsUntrackedNamesFromAnOlderService(t *testing.T)
 	got, err := client.InspectRequestChanges(t.Context(), "r", true)
 	a := got.Acceptance
 	if err != nil || a.Ready || !strings.Contains(strings.Join(a.Blockers, " "), "name only") ||
-		!strings.Contains(a.NextAction, "without following symlinks") || !strings.Contains(a.NextAction, "verify transfer") {
+		!strings.HasPrefix(a.NextAction, "Update the service") ||
+		strings.Count(a.NextAction, "without following symlinks") != 1 || !strings.Contains(a.NextAction, "verify transfer") {
 		t.Fatalf("older service: %+v, %v", a, err)
 	}
 }

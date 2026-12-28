@@ -37,17 +37,18 @@ func (a *Acceptance) block(reason, action string) {
 	}
 }
 
+const inspectUntracked = "Inspect locally without following symlinks. Stage only intended files, refresh and verify transfer."
+
 // BlockUntracked also lets newer clients explain a names-only list returned
 // by an older service. Keep any earlier recovery instruction in force.
 func (a *Acceptance) BlockUntracked() {
 	const reason = "Untracked files appear by name only. The patches omit their contents."
-	const action = "Inspect locally without following symlinks. Stage only intended files, refresh and verify transfer."
 	if a.Ready {
 		a.Ready = false
 		a.NextAction = ""
 	}
 	if !slices.Contains(a.Blockers, reason) {
-		a.block(reason, action)
+		a.block(reason, inspectUntracked)
 	}
 }
 
@@ -247,6 +248,9 @@ func (c *RequestChanges) VerifyExecutionScope() {
 		a.Ready = false
 		a.Blockers = append(a.Blockers, "required cases unverified")
 		a.NextAction = "Update the service and inspect again."
+		if len(c.Worktree.Untracked) != 0 {
+			a.NextAction += " " + inspectUntracked
+		}
 	}
 	if invalid || (a.ExecutionScope == "" && a.RequiredCases != "") {
 		a.ExecutionScope = a.executionScope(count > 0)
