@@ -643,7 +643,10 @@ func TestProcessThatCannotBeStoppedIsReported(t *testing.T) {
 }
 
 func TestProcessMarkerRequiresExplicitDenial(t *testing.T) {
-	marker := ProcessMarker{writable: "worker", protected: "control"}
+	marker, err := NewProcessMarker(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name      string
 		writable  int
@@ -659,12 +662,44 @@ func TestProcessMarkerRequiresExplicitDenial(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			signals := fakeProcess(t, false, func(int) (int64, bool, error) { return 5, false, nil }, nil)
-			access := map[string]int{"worker": tc.writable, "control": tc.protected}
-			_, err := endProcesses(func(int, map[int]int) bool {
+			access := map[string]int{marker.writable: tc.writable, marker.protected: tc.protected}
+			_, err := marker.endProcesses(nil, func(int) (bool, error) {
 				return marker.matchesWriteAccess(func(path string) int { return access[path] })
-			}, false)
+			})
 			if err != nil || !slices.Equal(*signals, tc.want) {
 				t.Fatalf("signals = %v, error = %v, want %v", *signals, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestProcessMarkerDoesNotConfirmAnUnresolvedLiveProcess(t *testing.T) {
+	marker, err := NewProcessMarker(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		started int64
+		err     error
+		wantErr bool
+	}{
+		{"still running", 5, nil, true},
+		{"state unavailable", 0, errors.New("process state unavailable"), true},
+		{"already gone", 0, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signals := fakeProcess(t, true, func(int) (int64, bool, error) { return tc.started, false, tc.err }, nil)
+			ended, err := marker.endProcesses(nil, func(int) (bool, error) {
+				return marker.matchesWriteAccess(func(path string) int {
+					if path == marker.writable {
+						return 0
+					}
+					return -1
+				})
+			})
+			if (err != nil) != tc.wantErr || ended != 0 || len(*signals) != 0 {
+				t.Fatalf("unresolved process: ended %d, signals %v, error %v", ended, *signals, err)
 			}
 		})
 	}

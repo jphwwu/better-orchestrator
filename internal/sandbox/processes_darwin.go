@@ -75,10 +75,15 @@ func (m ProcessMarker) check() error {
 
 // Processes returns the processes of the worker sandbox that run now.
 func (m ProcessMarker) Processes() (map[int]bool, error) {
+	return m.processes(m.matches)
+}
+
+type markerProbe func(int) (bool, error)
+
+func (m ProcessMarker) processes(match markerProbe) (map[int]bool, error) {
 	if err := m.check(); err != nil {
 		return nil, err
 	}
-	match := m.matcher()
 	processes, err := listProcesses()
 	if err != nil {
 		return nil, err
@@ -86,31 +91,56 @@ func (m ProcessMarker) Processes() (map[int]bool, error) {
 
 	found := make(map[int]bool)
 	processes.visit(true, func(pid int) bool {
-		if found[pid] || !match(pid) {
+		if found[pid] {
+			return false
+		}
+		ok, probeErr := match(pid)
+		if probeErr != nil {
+			// A process may have exited between the two permission checks.
+			// Only a confirmed exit makes an inconclusive probe harmless.
+			started, _, stateErr := processState(pid)
+			if stateErr != nil || started != 0 {
+				err = errors.Join(err, fmt.Errorf("identify process %d: %w", pid, errors.Join(probeErr, stateErr)))
+			}
+			return false
+		}
+		if !ok {
 			return false
 		}
 		found[pid] = true
 		return true
 	})
+	if err != nil {
+		return nil, err
+	}
 	return found, nil
 }
 
 // EndProcesses ends every process of the worker sandbox except those in
 // keep, and returns how many it ended.
 func (m ProcessMarker) EndProcesses(keep map[int]bool) (int, error) {
+	return m.endProcesses(keep, m.matches)
+}
+
+func (m ProcessMarker) endProcesses(keep map[int]bool, match markerProbe) (int, error) {
 	if err := m.check(); err != nil {
 		return 0, err
 	}
-	match := m.matcher()
 	ended, err := endProcesses(func(pid int, _ map[int]int) bool {
-		return !keep[pid] && match(pid)
+		if keep[pid] {
+			return false
+		}
+		// Only signal a confirmed match. The final look below must also
+		// account for any process that remains unidentifiable.
+		ok, err := match(pid)
+		return ok && err == nil
 	}, true)
 
 	// Polling cannot guarantee to catch processes that keep changing their
 	// PID, so look once more and report any that still run. Without that look
 	// nothing is confirmed.
 	time.Sleep(50 * time.Millisecond)
-	left, listErr := m.Processes()
+	left, listErr := m.processes(match)
 	if listErr != nil {
 		return ended, errors.Join(err, fmt.Errorf("could not look for processes that still run: %w", listErr))
 	}
@@ -123,21 +153,32 @@ func (m ProcessMarker) EndProcesses(keep map[int]bool) (int, error) {
 	return ended, err
 }
 
-func (m ProcessMarker) matcher() func(pid int) bool {
-	return func(pid int) bool {
-		id := C.pid_t(pid)
-		return C.sandboxed(id) == 1 && m.matchesWriteAccess(func(path string) int {
-			name := C.CString(path)
-			defer C.free(unsafe.Pointer(name))
-			return int(C.may_write(id, name))
-		})
+func (m ProcessMarker) matches(pid int) (bool, error) {
+	id := C.pid_t(pid)
+	if C.sandboxed(id) != 1 {
+		return false, nil
 	}
+	return m.matchesWriteAccess(func(path string) int {
+		name := C.CString(path)
+		defer C.free(unsafe.Pointer(name))
+		return int(C.may_write(id, name))
+	})
 }
 
-func (m ProcessMarker) matchesWriteAccess(check func(string) int) bool {
-	// sandbox_check returns 1 for denial. A failed query cannot establish
-	// that a process belongs to this worker.
-	return check(m.writable) == 0 && check(m.protected) == 1
+func (m ProcessMarker) matchesWriteAccess(check func(string) int) (bool, error) {
+	// sandbox_check returns 0 for permission and 1 for denial.
+	switch check(m.writable) {
+	case 1:
+		return false, nil
+	case 0:
+		switch check(m.protected) {
+		case 0:
+			return false, nil
+		case 1:
+			return true, nil
+		}
+	}
+	return false, errors.New("could not verify sandbox marker permissions")
 }
 
 // Descendants returns the processes below root in the process tree.
