@@ -477,6 +477,8 @@ func shellScope(policy WorkerPolicy, environment []string, writable ...string) *
 // before a request starts: OpenCode itself and its helpers. The worker's
 // commands start later.
 func (s *Session) recordOwnProcesses() {
+	s.processMu.Lock()
+	defer s.processMu.Unlock()
 	if s.processes == nil || s.ownProcesses != nil {
 		return
 	}
@@ -488,6 +490,10 @@ func (s *Session) recordOwnProcesses() {
 	s.ownProcesses = own
 }
 
+// HoldsWorktree keeps a writer's handle available for a final check even
+// when the group stop first fails in Close, after a successful turn sweep.
+func (*Session) HoldsWorktree() {}
+
 // EndWorkerProcesses ends every process of a writing worker's sandbox that
 // started during the request, also one that left OpenCode's process tree.
 // OpenCode runs inside the same sandbox, so its own processes are kept: a
@@ -495,12 +501,27 @@ func (s *Session) recordOwnProcesses() {
 // OpenCode and could not confirm it, that is reported too, since OpenCode
 // could still change the worktree.
 func (s *Session) EndWorkerProcesses() error {
-	if s.processes == nil || s.ownProcesses == nil {
+	s.processMu.Lock()
+	defer s.processMu.Unlock()
+	if s.processes == nil {
 		return nil
 	}
-	_, err := s.processes.EndProcesses(s.ownProcesses)
-	err = errors.Join(err, s.stopErr)
+	// ACP can disconnect while a worktree check races with Close. Run
+	// the same one-shot stop before the service drops a spent handle.
+	if !s.Reusable() {
+		s.endProcessGroup()
+	}
+	var err error
+	if s.ownProcesses != nil {
+		_, err = s.processes.EndProcesses(s.ownProcesses)
+	}
+	err = errors.Join(err, s.groupStopError())
 	s.evidence.Ended(err)
+	if err == nil && s.evidence.Closed() && s.processes != nil {
+		// ReleaseIfEnded kept the record. Its check also covers helpers
+		// spared by the turn sweep and the identity of the marker.
+		return errors.New("OpenCode runtime ownership remains unconfirmed; check the attempt record and sandbox markers in the service log")
+	}
 	return err
 }
 

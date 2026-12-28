@@ -13,7 +13,7 @@ var (
 	_ worker.ModelValidator      = Backend{}
 	_ worker.Describer           = Backend{}
 
-	_ worker.ProcessEnder   = (*Session)(nil)
+	_ worker.WorktreeHolder = (*Session)(nil)
 	_ worker.StopObserver   = (*Session)(nil)
 	_ worker.SessionDeleter = (*Session)(nil)
 	_ worker.AccessSession  = (*Session)(nil)
