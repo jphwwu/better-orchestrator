@@ -31,7 +31,7 @@ func TestRequestAcceptanceInspectionsNeverConfirmDelivery(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	const path = "/requests/request_fixture/changes"
+	const path = "/requests/request_fixture/changes?patch=true"
 	inspect := func(actor role, ctx context.Context) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		serverFor(service, actor).Handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
@@ -56,8 +56,14 @@ func TestRequestAcceptanceInspectionsNeverConfirmDelivery(t *testing.T) {
 	}
 	for _, response := range []*httptest.ResponseRecorder{inspect(user, ctx), late} {
 		var got core.RequestChanges
-		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &got) != nil || got.Acceptance.Ready || got.Acceptance.NextAction == "" || strings.Contains(response.Body.String(), "ack_id") {
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &got) != nil || got.Acceptance.Ready || strings.Contains(response.Body.String(), "ack_id") {
 			t.Fatalf("inspection: %d %s", response.Code, response.Body)
+		}
+		action := got.Acceptance.NextAction
+		if !strings.Contains(action, "reply request_fixture") || !strings.Contains(action, "request_status") ||
+			!strings.Contains(strings.Join(got.Acceptance.Blockers, " "), "read-only") ||
+			strings.Contains(response.Body.String(), "Locate the assigned worktree") || strings.Contains(response.Body.String(), "new writer request") {
+			t.Fatalf("reader diagnosis: %+v", got.Acceptance)
 		}
 	}
 	replay, err := service.WaitAnyBundle(ctx, "owner", "", 0)
@@ -68,6 +74,17 @@ func TestRequestAcceptanceInspectionsNeverConfirmDelivery(t *testing.T) {
 		if err := service.AckDelivery("owner", false, replay.ID); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestRequestAcceptanceRejectsOlderReadyWithoutKnownCheckout(t *testing.T) {
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"request_id":"r","worktree":{"unavailable":"No assigned worktree","recovery":{},"revision":{"tree":"local"}},"transfer":{"match":"verified","tree":"local","head_tree":"local"},"acceptance":{"ready":true,"next_action":"accept"}}`)
+	})}
+	got, err := client.InspectRequestChanges(t.Context(), "r", true)
+	if err != nil || got.Acceptance.Ready || !strings.Contains(got.Acceptance.NextAction, "Update") || got.Worktree.Path != "" {
+		t.Fatalf("legacy response without a checkout: %+v %v", got, err)
 	}
 }
 

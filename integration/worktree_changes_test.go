@@ -14,6 +14,43 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
+func TestReaderChangesAcrossCLIAndMCPKeepDeliveryWithTheOwner(t *testing.T) {
+	h := newSessionFixture(t)
+	commitInitialFile(h)
+	owner := inCodexThread(h, deliveryOwnerSession)
+	other := inCodexThread(h, deliveryOtherSession)
+	reader := cliJSON[testReceipt](owner, "start", "--repo", h.repo, "--name", "Inspect", "--task", independent)
+	writer := cliJSON[testReceipt](other, "start", "--repo", h.repo, "--name", "Inspect", "--role", "writing", "--task", independent)
+	waitForDeliveryWorkerReady(h, reader.WorkerID)
+	waitForDeliveryWorkerReady(h, writer.WorkerID)
+	tree := findWritingCheckout(t, cliJSON[listedWorktrees](h, "list"), writer.WorkerID)
+	writeTestFile(t, filepath.Join(tree.Path, "writer-only"), "change")
+
+	cli := cliJSON[core.RequestChanges](owner, "changes", reader.RequestID, "--patch")
+	session := connectMCP(other)
+	mcp := mcpJSON[core.RequestChanges](other, session, "request_changes", map[string]any{"request_id": reader.RequestID, "patch": true})
+	if !reflect.DeepEqual(cli, mcp) || cli.WorkerID != reader.WorkerID || cli.RequestID != reader.RequestID || cli.RequestStatus != "completed" ||
+		!reflect.DeepEqual(cli.Worktree, core.WorktreeChanges{Unavailable: "No assigned worktree"}) || cli.Transfer.Match != "unverified" {
+		t.Fatalf("reader inspection: %+v / %+v", cli, mcp)
+	}
+	a := cli.Acceptance
+	if a.Ready || len(a.Blockers) != 1 || !strings.Contains(a.Blockers[0], "read-only") || !strings.Contains(a.Blockers[0], "no writer worktree") ||
+		!strings.Contains(a.NextAction, "reply "+reader.RequestID) || !strings.Contains(a.NextAction, "status "+reader.RequestID) ||
+		!strings.Contains(a.NextAction, "request_status with request_id "+reader.RequestID) {
+		t.Fatalf("reader diagnosis: %+v", a)
+	}
+
+	gitInCheckout(h, h.repo, "worktree", "move", tree.Path, tree.Path+"-moved")
+	missing := cliJSON[core.RequestChanges](other, "changes", writer.RequestID, "--patch")
+	missingMCP := mcpJSON[core.RequestChanges](other, session, "request_changes", map[string]any{"request_id": writer.RequestID, "patch": true})
+	if !reflect.DeepEqual(missing, missingMCP) || missing.WorkerID != writer.WorkerID || missing.Worktree.Path != tree.Path || missing.Acceptance.Ready ||
+		!strings.Contains(missing.Worktree.Unavailable, "unavailable") || !strings.Contains(missing.Acceptance.NextAction, "assigned worktree") {
+		t.Fatalf("missing writer checkout: %+v", missing)
+	}
+	requireDelivery(t, waitForDelivery(owner), reader, "completed")
+	requireDelivery(t, waitForDelivery(other), writer, "completed")
+}
+
 func TestReviewWorkerChangesAndReturnToConversation(t *testing.T) {
 	h := newHarness(t, http.HandlerFunc(scriptedReply))
 	base := commitInitialFile(h)

@@ -89,7 +89,8 @@ func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, pa
 	missingCoverage := result.Acceptance.Ready && (result.Acceptance.ReviewRequired || result.Review != nil) && (result.Review == nil || result.Review.Snapshot == "")
 	missingTransfer := result.Acceptance.Ready && (result.Transfer.Match != "verified" || result.Transfer.HeadTree == "" ||
 		result.Transfer.Tree != result.Transfer.HeadTree || result.Transfer.Tree != result.Worktree.Revision.Tree)
-	if err == nil && (missingCoverage || missingTransfer || result.Acceptance.NextAction == "" || result.Acceptance.Ready && result.Worktree.Recovery == nil) {
+	missingCheckout := result.Acceptance.Ready && (result.Worktree.Path == "" || result.Worktree.Unavailable != "" || result.Worktree.Recovery == nil)
+	if err == nil && (missingCoverage || missingTransfer || missingCheckout || result.Acceptance.NextAction == "") {
 		result.Acceptance = core.Acceptance{CheckMatch: "unverified", Blockers: []string{"acceptance unavailable"},
 			NextAction: "Update the service and inspect again."}
 	}
