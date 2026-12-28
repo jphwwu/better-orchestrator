@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // Hash the raw checkout bytes, including executable modes and symlink targets.
@@ -71,9 +72,10 @@ func treeReadProblem(operation string, err error) string {
 }
 
 type checkoutPath struct {
-	listed   bool
-	gitlink  string
-	children map[string]*checkoutPath
+	listed    bool
+	exactName bool
+	gitlink   string
+	children  map[string]*checkoutPath
 }
 
 func (p *checkoutPath) add(path string) *checkoutPath {
@@ -90,19 +92,68 @@ func (p *checkoutPath) add(path string) *checkoutPath {
 	return p
 }
 
+// Looking up a Git path can succeed for a different spelling. Check the
+// directory entries byte for byte, including the parents of files and gitlinks.
+// Only remember names already in the tree. Never descend into ignored entries.
+func (p *checkoutPath) markExactNames(ctx context.Context, root *os.Root, dir string) error {
+	remaining := len(p.children)
+	if remaining == 0 {
+		return nil
+	}
+	d, err := root.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		names, err := d.Readdirnames(256)
+		for _, name := range names {
+			if child := p.children[name]; child != nil && !child.exactName {
+				child.exactName = true
+				remaining--
+			}
+		}
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if remaining == 0 || err == io.EOF {
+			return nil
+		}
+	}
+}
+
 type contentEntry struct {
 	mode string
 	id   []byte
 }
 
 func (p *checkoutPath) objectID(ctx context.Context, root *os.Root, dir string, newHash func() hash.Hash) ([]byte, string) {
+	if err := p.markExactNames(ctx, root, dir); err != nil {
+		return nil, treeReadProblem("cannot verify checkout path names", err)
+	}
 	entries := make(map[string]contentEntry, len(p.children))
 	for name, child := range p.children {
 		if err := ctx.Err(); err != nil {
 			return nil, treeReadProblem("cannot hash checkout tree", err)
 		}
 		path := filepath.Join(dir, name)
+		info, err := root.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) && !child.exactName && child.gitlink == "" {
+			continue // A tracked path deleted from the checkout.
+		}
+		if err != nil {
+			return nil, treeReadProblem("cannot inspect checkout entry", err)
+		}
+		if !child.exactName {
+			return nil, "checkout path spelling differs from Git"
+		}
 		if child.gitlink != "" {
+			if !info.IsDir() {
+				return nil, "submodule directory changed while hashing"
+			}
 			id, err := hex.DecodeString(child.gitlink)
 			if err != nil {
 				return nil, "invalid submodule commit ID"
@@ -110,14 +161,6 @@ func (p *checkoutPath) objectID(ctx context.Context, root *os.Root, dir string, 
 			entries[name] = contentEntry{mode: "160000", id: id}
 			continue
 		}
-		info, err := root.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, treeReadProblem("cannot inspect checkout entry", err)
-		}
-
 		if info.IsDir() {
 			id, problem := child.objectID(ctx, root, path, newHash)
 			if problem != "" {
