@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/opencode"
@@ -236,5 +237,54 @@ func TestClosingAStartingWriterDoesNotReportItsRolledBackWorktree(t *testing.T) 
 	}
 	if workers := service.List().Workers; len(workers) != 0 {
 		t.Errorf("workers = %+v, want none", workers)
+	}
+}
+
+func TestSubmitExplainsAClosedStartOnlyToItsOwner(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []string{"owner", ""} {
+		t.Run("owner="+owner, func(t *testing.T) {
+			state := t.TempDir()
+			backend := startupTestBackend{entered: make(chan struct{})}
+			s := newStartupTestService(t, state, backend)
+			repo := initStartupTestRepository(t)
+			start, err := s.Start(StartInput{Repository: repo, Runtime: RuntimeOpenCode, Role: writing,
+				WorkerOwner: WorkerOwner{OwnerID: owner}, Task: "Write"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-backend.entered
+			tree := s.List().Workers[0].Worktree
+			if err := s.CloseWorker(t.Context(), start.WorkerID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(tree.Path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("worktree after rollback: %v", err)
+			}
+			// Even a new branch at the same name is no safe base.
+			if _, err := gitOutput(t.Context(), repo, "branch", tree.Branch); err != nil {
+				t.Fatalf("reuse the rolled-back branch name: %v", err)
+			}
+			for _, service := range []*Service{s, newStartupTestService(t, state, startupTestBackend{})} {
+				for _, caller := range []string{"owner", "other", ""} {
+					input := SubmitInput{WorkerID: start.WorkerID, Task: "Continue", WorkerOwner: WorkerOwner{OwnerID: caller}}
+					got, err := service.Submit(input, Coordinator)
+					if !reflect.DeepEqual(got, Receipt{}) {
+						t.Fatalf("unexpected receipt: %+v", got)
+					}
+					if caller == "" || caller != owner {
+						if err != ErrWorkerNotFound {
+							t.Errorf("caller %q learned about the start: %v", caller, err)
+						}
+						continue
+					}
+					if !errors.Is(err, errWorkerClosed) || !strings.Contains(err.Error(), "closed during startup") ||
+						!strings.Contains(err.Error(), "start a new writing worker") || strings.Contains(err.Error(), tree.Path) ||
+						strings.Contains(err.Error(), tree.Branch) {
+						t.Errorf("owner's refusal after rollback: %v", err)
+					}
+				}
+			}
+		})
 	}
 }

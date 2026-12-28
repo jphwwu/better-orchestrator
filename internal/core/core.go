@@ -1142,6 +1142,13 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		if target == nil {
 			run, err = s.workerLocked(input.WorkerID)
 			if err != nil {
+				// A failed start is no longer addressable. Only its owner
+				// may learn that it was closed, even after waiting below.
+				w := s.failedStarts[input.WorkerID]
+				owns := s.privateSession || (w.OwnerID != "" && w.OwnerID == input.WorkerOwner.OwnerID)
+				if owns && w.StartupFailed && w.Closed && !s.setAside[w.ID] {
+					return Receipt{}, newClosedWorkerError(w)
+				}
 				return Receipt{}, err
 			}
 		}

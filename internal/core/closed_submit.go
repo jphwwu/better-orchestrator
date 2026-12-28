@@ -32,7 +32,11 @@ func (e *closedWorkerError) explain(ctx context.Context) error {
 	if !w.ClosedAt.IsZero() {
 		closedAt = w.ClosedAt.Format(time.RFC3339)
 	}
-	return fmt.Errorf("%w (closed_by: %s; closed_at: %s; close_reason: %s). %s", errWorkerClosed,
+	when := ""
+	if w.StartupFailed {
+		when = " during startup"
+	}
+	return fmt.Errorf("%w%s (closed_by: %s; closed_at: %s; close_reason: %s). %s", errWorkerClosed, when,
 		cmp.Or(string(w.ClosedBy), "not recorded"), closedAt, cmp.Or(w.CloseReason, "none recorded"), continuation(ctx, w))
 }
 
@@ -40,6 +44,10 @@ func (e *closedWorkerError) explain(ctx context.Context) error {
 // branch as base only after finding it.
 func continuation(ctx context.Context, w Worker) string {
 	switch {
+	case w.StartupFailed:
+		// Even if the recorded branch exists after rollback, its
+		// name may have been reused for an unrelated checkout.
+		return fmt.Sprintf("Check the original request with status %s (MCP request_status). If still needed, start a new %s worker with the full task.", w.LatestRequestID, w.Role)
 	case w.WorktreeHandedTo != "":
 		return "It handed its worktree and branch to worker " + w.WorktreeHandedTo + "; send the follow-up there."
 	case strings.HasPrefix(w.CloseReason, restartedReasonPrefix):
