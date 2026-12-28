@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -11,20 +12,26 @@ import (
 // RequestChanges combines history ending at a finished request with a fresh
 // inspection of its worker's assigned checkout.
 type RequestChanges struct {
-	RequiredCases    []RequiredCase  `json:"required_cases,omitempty"`
-	RequestStatus    string          `json:"request_status"`
-	Check            *CheckRun       `json:"check,omitempty"`
-	Acceptance       Acceptance      `json:"acceptance"`
-	Correction       *CorrectionLoop `json:"correction,omitempty"`
-	Review           *Review         `json:"review,omitempty"`
-	ReviewMatch      string          `json:"review_match"`
-	ReviewHistory    []Review        `json:"review_history,omitempty"`
-	WorkerID         string          `json:"worker_id"`
-	RequestID        string          `json:"request_id"`
-	Worktree         WorktreeChanges `json:"worktree"`
-	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
-	FinishMatch      string          `json:"finish_match"`
-	Test             *TestEvidence   `json:"test,omitempty"`
+	Quarantined      []QuarantinedEntry `json:"quarantined,omitempty"`
+	RequiredCases    []RequiredCase     `json:"required_cases,omitempty"`
+	RequestStatus    string             `json:"request_status"`
+	Check            *CheckRun          `json:"check,omitempty"`
+	Acceptance       Acceptance         `json:"acceptance"`
+	Correction       *CorrectionLoop    `json:"correction,omitempty"`
+	Review           *Review            `json:"review,omitempty"`
+	ReviewMatch      string             `json:"review_match"`
+	ReviewHistory    []Review           `json:"review_history,omitempty"`
+	WorkerID         string             `json:"worker_id"`
+	RequestID        string             `json:"request_id"`
+	Worktree         WorktreeChanges    `json:"worktree"`
+	FinishedRevision RequestRevision    `json:"finished_revision,omitzero"`
+	FinishMatch      string             `json:"finish_match"`
+	Test             *TestEvidence      `json:"test,omitempty"`
+}
+
+type QuarantinedEntry struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 type TestEvidence struct {
@@ -114,6 +121,13 @@ func (s *Service) changesHistoryLocked(worker Worker, r Request) RequestChanges 
 	result := RequestChanges{RequiredCases: slices.Clone(worker.RequiredCases), RequestID: requestID, WorkerID: r.WorkerID, FinishedRevision: r.FinishedRevision,
 		RequestStatus: r.Status, Check: r.Check.withoutPassedOutput(),
 		Correction: s.correctionResultLocked(r), Review: s.reviewPanelLocked(reviewed).snapshot(), ReviewHistory: snapshotReviews(reviewed.ReviewHistory)}
+	// Only expose the filtered relative name from a recorded quarantine,
+	// never the operation's working directory or a link's destination.
+	for _, a := range r.Approvals {
+		if a.ItemID == "nested-repository" && a.Kind == "nested repository" && a.State == "denied" && filepath.IsLocal(a.Command) {
+			result.Quarantined = append(result.Quarantined, QuarantinedEntry{Path: a.Command, Reason: a.Reason})
+		}
+	}
 	for _, id := range slices.Backward(ids) {
 		if prior := s.requests[id]; prior != nil {
 			result.Test = prior.request.LatestTest()
