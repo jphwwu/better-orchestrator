@@ -243,12 +243,22 @@ func TestGuideJointSelectionAndRestart(t *testing.T) {
  "joint":{"writers":["alpha","beta"],"reviewer":{"runtime":"codex"}}}`, h.repo, independent, independent, independent)
 	writeTestFile(t, file, plan)
 	first := guideCLI(t, owner, file, "start\n")
-	if !strings.Contains(first, "no check configured") || !strings.Contains(first, "joint") {
+	if !strings.Contains(first, "Joint alpha + beta") {
 		t.Fatal(first)
 	}
+	// The first delivery can arrive while other writers are still queued.
+	// Inspect all three results before changing either selected checkout.
 	workers := map[string]core.Worker{}
-	for _, w := range cliJSON[core.WorkerList](owner, "list").Workers {
-		workers[w.Name] = w
+	pollUntil(t, func() bool {
+		clear(workers)
+		for _, w := range cliJSON[core.WorkerList](owner, "list").Workers {
+			workers[w.Name] = w
+		}
+		return workers["alpha"].Status == "ready" && workers["other"].Status == "ready" && workers["beta"].Status == "ready"
+	})
+	send := openGuide(t, owner, file)
+	if got := send(""); !strings.Contains(got, "no check configured") {
+		t.Fatal(got)
 	}
 	for _, name := range []string{"alpha", "beta"} {
 		w := workers[name]
@@ -259,8 +269,6 @@ func TestGuideJointSelectionAndRestart(t *testing.T) {
 		gitInCheckout(h, w.Worktree.Path, "add", name)
 		gitInCheckout(h, w.Worktree.Path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Implement "+name)
 	}
-	send := openGuide(t, owner, file)
-	send("")
 	send("ack")
 	for _, name := range []string{"alpha", "beta"} {
 		got := send("follow " + name + " " + readPathReviewWriterTask)
