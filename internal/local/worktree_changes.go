@@ -103,6 +103,9 @@ func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, pa
 		result.Acceptance = core.Acceptance{CheckMatch: "unverified", Blockers: []string{"worker role unavailable"},
 			NextAction: "Inspect status " + requestID + " or MCP request_status. Update the service for a role-specific diagnosis."}
 	}
+	if err == nil && len(result.Worktree.Untracked) != 0 {
+		result.Acceptance.BlockUntracked()
+	}
 	return result, err
 }
 

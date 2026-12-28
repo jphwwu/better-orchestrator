@@ -150,3 +150,26 @@ func TestRequestTransferWithIncompleteEvidence(t *testing.T) {
 		t.Fatalf("untracked name does not transfer contents: %+v", c.Transfer)
 	}
 }
+
+func TestRequestTransferAfterExplicitlyStagingNewFiles(t *testing.T) {
+	t.Parallel()
+	f := startWithCheck(t, []string{"make verify"}, ReviewerOptions{}, nil)
+	f.writer.reply <- "Done."
+	f.wait(f.receipt.RequestID)
+	f.write("new", "added\n")
+	if err := os.Symlink("new", filepath.Join(f.checkout, "link")); err != nil {
+		t.Fatal(err)
+	}
+	gitFixture(t, f.checkout, "add", "--", "new", "link")
+	c := inspectChanges(t, f.Service, f.receipt.RequestID, true)
+	if c.Transfer.Match != "verified" || c.Acceptance.Ready || len(c.Worktree.Untracked) != 0 ||
+		!strings.Contains(c.Worktree.Staged.Patch, "+added") || !strings.Contains(c.Worktree.Staged.Patch, "+new") {
+		t.Fatalf("staged text and link: %+v", c)
+	}
+	f.write("large", strings.Repeat("x", maxPatchBytes))
+	gitFixture(t, f.checkout, "add", "--", "large")
+	c = inspectChanges(t, f.Service, f.receipt.RequestID, true)
+	if !c.Worktree.Staged.Truncated || c.Transfer.Match != "unverified" || c.Acceptance.Ready {
+		t.Fatalf("truncated staged patch: %+v", c)
+	}
+}

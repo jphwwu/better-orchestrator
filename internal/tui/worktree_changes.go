@@ -327,10 +327,14 @@ type worktreeChangeSection struct {
 }
 
 func worktreeChangeSections(data core.WorktreeChanges) []worktreeChangeSection {
+	untracked := "Untracked"
+	if len(data.Untracked) > 0 {
+		untracked += " · names only"
+	}
 	return []worktreeChangeSection{
 		{"Committed", data.Committed},
 		{"Staged", data.Staged},
 		{"Unstaged", data.Unstaged},
-		{"Untracked", core.ChangeSet{Files: data.Untracked}},
+		{untracked, core.ChangeSet{Files: data.Untracked}},
 	}
 }

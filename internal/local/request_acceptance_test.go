@@ -123,6 +123,19 @@ func TestRequestAcceptanceRejectsOlderReadyWithoutKnownCheckout(t *testing.T) {
 	}
 }
 
+func TestRequestAcceptanceExplainsUntrackedNamesFromAnOlderService(t *testing.T) {
+	client := clientForDirectory(t.TempDir(), coordinator)
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"request_id":"r","worktree":{"path":"/fixture","untracked":["new"],"recovery":{},"revision":{"tree":"local"}},"transfer":{"match":"verified","tree":"local","head_tree":"local"},"acceptance":{"ready":true,"next_action":"accept"}}`)
+	})}
+	got, err := client.InspectRequestChanges(t.Context(), "r", true)
+	a := got.Acceptance
+	if err != nil || a.Ready || !strings.Contains(strings.Join(a.Blockers, " "), "name only") ||
+		!strings.Contains(a.NextAction, "without following symlinks") || !strings.Contains(a.NextAction, "verify transfer") {
+		t.Fatalf("older service: %+v, %v", a, err)
+	}
+}
+
 func TestRequestAcceptanceAgainstOlderService(t *testing.T) {
 	client := clientForDirectory(t.TempDir(), coordinator)
 	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

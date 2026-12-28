@@ -37,6 +37,20 @@ func (a *Acceptance) block(reason, action string) {
 	}
 }
 
+// BlockUntracked also lets newer clients explain a names-only list returned
+// by an older service. Keep any earlier recovery instruction in force.
+func (a *Acceptance) BlockUntracked() {
+	const reason = "Untracked files appear by name only. The patches omit their contents."
+	const action = "Inspect locally without following symlinks. Stage only intended files, refresh and verify transfer."
+	if a.Ready {
+		a.Ready = false
+		a.NextAction = ""
+	}
+	if !slices.Contains(a.Blockers, reason) {
+		a.block(reason, action)
+	}
+}
+
 func (r *Request) requiresReview() bool {
 	return r.Reviewer.requested() || r.Review != nil || len(r.ReviewHistory) > 0 ||
 		len(reviewDocuments(r.Task)) > 0 || slices.ContainsFunc(r.SentNow, func(m SentNowMessage) bool { return len(reviewDocuments(m.Text)) > 0 })
@@ -108,6 +122,9 @@ func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Accept
 		current = RequestRevision{}
 	} else if tree.Branch == "" || tree.CurrentBranch != tree.Branch || tree.Branch != w.Worktree.Branch {
 		a.block("unexpected branch", "Inspect the assigned branch and refresh.")
+	}
+	if len(tree.Untracked) != 0 {
+		a.BlockUntracked()
 	}
 	switch c.Transfer.Match {
 	case "verified":
