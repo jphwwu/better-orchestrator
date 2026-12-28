@@ -12,6 +12,7 @@ import (
 // RequestChanges combines history ending at a finished request with a fresh
 // inspection of its worker's assigned checkout.
 type RequestChanges struct {
+	Transfer         TransferEvidence   `json:"transfer"`
 	Quarantined      []QuarantinedEntry `json:"quarantined,omitempty"`
 	RequiredCases    []RequiredCase     `json:"required_cases,omitempty"`
 	RequestStatus    string             `json:"request_status"`
@@ -56,7 +57,12 @@ func (s *Service) InspectRequestChanges(ctx context.Context, requestID string, p
 		return RequestChanges{}, err
 	}
 
-	worktree := inspectWorktree(ctx, worker, inspectionOptions{patch: patch, revision: true, recovery: true})
+	var transfer TransferEvidence
+	worktree := inspectWorktree(ctx, worker, inspectionOptions{patch: patch, transfer: &transfer, revision: true, recovery: true})
+	if !patch {
+		worktree.Staged = ChangeSet{Files: worktree.Staged.Files}
+		worktree.Unstaged = ChangeSet{Files: worktree.Unstaged.Files}
+	}
 	// A replacement panel or a follow-up may have started during Git I/O.
 	// Take the history and its reviewer links together after inspection.
 	s.mu.Lock()
@@ -71,6 +77,15 @@ func (s *Service) InspectRequestChanges(ctx context.Context, requestID string, p
 	}
 	result.Worktree = worktree
 	current := worktree.evidenceRevision()
+	switch {
+	case !current.canMatch() || current.Tree == "" || transfer.Tree == "":
+		transfer.Match = "unverified"
+	case current.Tree == transfer.Tree:
+		transfer.Match = "verified"
+	default:
+		transfer.Match = "mismatch"
+	}
+	result.Transfer = transfer
 	if result.Correction != nil {
 		for i := range result.Correction.Rounds {
 			if test := result.Correction.Rounds[i].Test; test != nil {

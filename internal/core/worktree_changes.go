@@ -75,6 +75,7 @@ func (s *Service) inspectWorkerWorktree(ctx context.Context, workerID string, op
 }
 
 type inspectionOptions struct {
+	transfer *TransferEvidence
 	patch    bool
 	revision bool
 	recovery bool
@@ -126,6 +127,11 @@ func inspectWorktree(ctx context.Context, worker Worker, options inspectionOptio
 	}
 
 	if options.revision && changes.Unavailable == "" {
+		if options.transfer != nil {
+			// Keep replay inside the two observations, including for readers
+			// that want only the assessment and file names.
+			*options.transfer = changes.inspectTransfer(ctx, before)
+		}
 		changes.Revision = worktreeRevision(ctx, tree, worker.ID)
 		if before != changes.Revision {
 			changes.Revision.Unavailable = true
@@ -182,7 +188,8 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, opt
 		if options.review != nil {
 			err = options.review.inspectDiff(ctx, tree.Path, env, comparison.args, comparison.target)
 		} else {
-			err = comparison.target.inspect(ctx, tree.Path, env, comparison.args, options.patch)
+			include := options.patch || options.transfer != nil && comparison.target != &changes.Committed
+			err = comparison.target.inspect(ctx, tree.Path, env, comparison.args, include)
 		}
 		if err != nil {
 			return err
@@ -200,7 +207,7 @@ func (changes *WorktreeChanges) inspect(ctx context.Context, tree *Worktree, opt
 		options.review.submodules = options.review.submodules || len(dirtySubmodules) > 0
 	} else {
 		patch := &limitedPatch{limit: int64(maxPatchBytes - len(changes.Unstaged.Patch))}
-		if !options.patch {
+		if !options.patch && options.transfer == nil {
 			patch = nil
 		}
 		changes.Unstaged.addDirtySubmodules(dirtySubmodules, patch)

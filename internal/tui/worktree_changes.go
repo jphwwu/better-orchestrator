@@ -279,7 +279,7 @@ func (m model) worktreeChangesLines(width int) []string {
 				continue
 			}
 
-			wrapped = append(wrapped, "", s.bold.Render(section.label+" diff"))
+			wrapped = append(wrapped, s.bold.Render(section.label+" diff"))
 			wrapped = append(wrapped, wrapStyled(clean(strings.TrimSuffix(section.changes.Patch, "\n")), width, s.code)...)
 			if section.changes.Truncated {
 				wrapped = append(wrapped, wrapStyled("Diff exceeds the preview limit", width, s.muted)...)
