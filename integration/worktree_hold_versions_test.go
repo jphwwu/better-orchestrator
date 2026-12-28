@@ -86,14 +86,14 @@ func TestWorktreeHoldStaysAcrossOlderAndNewerCounterparts(t *testing.T) {
 	assertNewerReadersRefuse := func() {
 		t.Helper()
 		mcpSession := connectMCP(current)
-		for name, got := range map[string]core.RequestChanges{
-			"CLI": cliJSON[core.RequestChanges](current, "changes", writer.RequestID),
-			"MCP": mcpJSON[core.RequestChanges](current, mcpSession, "request_changes", args),
-		} {
-			if got.Acceptance.Ready || !strings.Contains(got.Acceptance.NextAction, "Update the service") {
-				t.Fatalf("newer %s accepted against the older service: %+v", name, got.Acceptance)
-			}
+		// A legacy diff can modify the real index even if the answer
+		// would be rejected. Refuse before any such inspection.
+		const update = "better-orchestrator update"
+		stdout, stderr, err := cliOutput(current, "changes", writer.RequestID)
+		if err == nil || stdout != "" || !strings.Contains(stderr, update) {
+			t.Fatalf("newer CLI did not refuse the older service: %q, %q, %v", stdout, stderr, err)
 		}
+		expectMCPRequestError(current, mcpSession, "request_changes", args, update)
 		for _, status := range []core.CoordinatorRequest{
 			cliJSON[core.CoordinatorRequest](current, "status", writer.RequestID),
 			mcpJSON[core.CoordinatorRequest](current, mcpSession, "request_status", args),
@@ -107,8 +107,7 @@ func TestWorktreeHoldStaysAcrossOlderAndNewerCounterparts(t *testing.T) {
 		defer cancel()
 		terminal.expect(ctx, t, "F10 changes")
 		terminal.typeKeys(t, "\x1b[21~")
-		terminal.expect(ctx, t, "Acceptance · blocked")
-		terminal.expect(ctx, t, "Update the service")
+		terminal.expect(ctx, t, update)
 		if strings.Contains(terminal.contents(), "Acceptance · ready") {
 			t.Fatal("newer F10 promoted a worktree the older service holds")
 		}
@@ -122,13 +121,16 @@ func TestWorktreeHoldStaysAcrossOlderAndNewerCounterparts(t *testing.T) {
 	if got := cliJSON[core.RequestChanges](older, "changes", writer.RequestID); !got.Acceptance.Ready {
 		t.Fatalf("older build refused the held worktree itself: %+v", got.Acceptance)
 	}
-	loseTargetedDelivery(t, current, "changes", writer.RequestID)
+	// Only the matching older client gets a body from this service.
+	loseTargetedDelivery(t, older, "changes", writer.RequestID)
 	assertNewerReadersRefuse()
 
 	// Update the service. The same readers, and the older ones, now ask a
 	// build that reports the hold.
 	shutDown(older)
 	current.startService()
+	// A disconnected new reader must also leave the delivery unconfirmed.
+	loseTargetedDelivery(t, current, "changes", writer.RequestID)
 	mcpSession := connectMCP(current)
 	status := cliJSON[core.CoordinatorRequest](current, "status", writer.RequestID)
 	recovery := status.WorktreeRecovery
