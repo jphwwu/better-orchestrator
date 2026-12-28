@@ -25,7 +25,8 @@ type DiffBase struct {
 	Snapshot   string `json:"snapshot,omitempty"`
 	Incomplete string `json:"incomplete,omitempty"`
 	// Paths are the Git pathspecs that narrow the capture; empty means the whole change.
-	Paths []string `json:"paths,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
+	CommitFiles bool     `json:"commit_files,omitempty"`
 }
 
 func (d *DiffBase) clone() *DiffBase {
@@ -105,6 +106,7 @@ func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *r
 	captureStep(ctx, func(ctx context.Context) { revision = checkoutRevision(ctx, checkout) })
 	changes := WorktreeChanges{BaseCommit: diff.MergeBase}
 	var commitLog string
+	var logTruncated bool
 	switch {
 	case revision.Head != "" && revision.Head != diff.HeadCommit:
 		changes.Unavailable = "HEAD of the checkout moved from " + diff.HeadCommit + " to " + revision.Head + " after the start resolved it."
@@ -113,7 +115,7 @@ func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *r
 		tree := &Worktree{Path: checkout, BaseCommit: diff.MergeBase}
 		// The log comes first so that a change over the budget still has it.
 		var err error
-		captureStep(ctx, func(ctx context.Context) { commitLog, err = capture.commitLog(ctx, checkout, diff) })
+		captureStep(ctx, func(ctx context.Context) { commitLog, logTruncated, err = capture.commitLog(ctx, checkout, diff) })
 		if err == nil {
 			captureStep(ctx, func(ctx context.Context) {
 				err = changes.inspect(ctx, tree, inspectionOptions{review: capture, head: diff.HeadCommit})
@@ -139,6 +141,12 @@ func captureDiffSnapshot(ctx context.Context, checkout string, diff DiffBase) *r
 		})
 	}
 
+	// A size or revision warning from finishSnapshot can supersede the
+	// capture's first error. Always tell the worker about missing paths.
+	if diff.CommitFiles && logTruncated {
+		snapshot.Incomplete = strings.TrimSpace(snapshot.Incomplete + " The commit log is truncated at 1 MiB and the commit file lists are incomplete.")
+	}
+
 	return snapshot
 }
 
@@ -148,28 +156,42 @@ const commitLogBudgetBytes = 1 << 20
 
 // commitLog reads the log of the commits after the base up to HEAD into the
 // review budget. A log the budget cuts short leaves the capture incomplete.
-func (capture *reviewCapture) commitLog(ctx context.Context, checkout string, diff DiffBase) (string, error) {
+func (capture *reviewCapture) commitLog(ctx context.Context, checkout string, diff DiffBase) (string, bool, error) {
 	env, err := reviewGitEnvironment(ctx, checkout)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	out := capture.patch()
 	out.limit = min(out.limit, commitLogBudgetBytes)
-	command := reviewGitCommand(ctx, checkout, env, "log", "--no-color", "--no-decorate", "--no-show-signature",
-		"--format=medium", diff.BaseCommit+".."+diff.HeadCommit, "--")
+	args := []string{"log", "--no-color", "--no-decorate", "--no-show-signature", "--format=medium"}
+	if diff.CommitFiles {
+		// Keep every commit even when no path matches. Compare merges with
+		// their first parent and list both paths of a rename like the patches.
+		args = append(args, "--full-history", "--sparse", "--diff-merges=first-parent", "--name-status",
+			"--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty")
+	}
+	args = append(args, diff.BaseCommit+".."+diff.HeadCommit, "--")
+	if diff.CommitFiles {
+		args = append(args, diff.Paths...)
+	}
+	command := reviewGitCommand(ctx, checkout, env, args...)
 	var stderr strings.Builder
 	command.Stdout, command.Stderr = out, &stderr
 	if err := command.Run(); err != nil {
-		return "", fmt.Errorf("read Git log: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return "", false, fmt.Errorf("read Git log: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
 	capture.bytes += out.size
-	if out.truncated() {
+	text := out.text.String()
+	if out.truncated() && diff.CommitFiles {
+		// Never report a prefix of a path as a changed file.
+		text = text[:strings.LastIndexByte(text, '\n')+1]
+	} else if out.truncated() {
 		capture.incomplete(fmt.Errorf("The commit log is truncated at %d bytes.", out.limit))
 	}
 
-	return out.text.String(), nil
+	return text, out.truncated(), nil
 }
 
 // diffPreamble tells a worker where its snapshot is and what it compares. The
@@ -186,6 +208,9 @@ func (d *DiffBase) preamble() string {
 	text.WriteString("- committed.patch: the commits since the merge base.\n")
 	text.WriteString("- staged.patch and unstaged.patch: the checkout's uncommitted changes.\n")
 	text.WriteString("- commits.txt: the log of the commits after " + d.BaseCommit + " up to HEAD.\n")
+	if d.CommitFiles {
+		text.WriteString("  Each commit lists matching paths with Git status letters. Merges compare with their first parent. Renames appear as deletions and additions.\n")
+	}
 	text.WriteString("- changes.json: the changed files and the copies of untracked files (snapshot_file). " +
 		"Changed binary files appear there by path, size and type; their contents are unavailable.\n")
 	text.WriteString(snapshotNavigation + "\n")

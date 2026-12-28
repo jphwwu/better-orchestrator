@@ -28,6 +28,8 @@ type submission struct {
 	DiffBase     string            `json:"diff_base,omitempty"`
 	DiffPaths    []string          `json:"diff_paths,omitzero"`
 	Commit       worker.CommitMode `json:"commit,omitempty"`
+
+	DiffCommitFiles bool `json:"diff_commit_files,omitempty"`
 	// Delivery is the follow-up's delivery mode when it is not the default.
 	Delivery      DeliveryMode   `json:"delivery,omitempty"`
 	GitHubRead    []string       `json:"github_read,omitzero"`

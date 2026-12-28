@@ -183,3 +183,38 @@ func TestDiffBaseSnapshotCoversBinariesBudgetAndCloseThroughMCP(t *testing.T) {
 		t.Fatal(fmt.Sprint("snapshot directories after close_worker: ", entries))
 	}
 }
+
+func TestDiffBaseCommitFilesThroughMCP(t *testing.T) {
+	h := newHarness(t, http.HandlerFunc(scriptedReply))
+	base := diffBaseHistory(h)
+	for name, content := range map[string]string{"shared.txt": "third\n", "excluded.txt": "hidden\n"} {
+		if err := os.WriteFile(filepath.Join(h.repo, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitInCheckout(h, h.repo, "add", "shared.txt", "excluded.txt")
+	gitInCheckout(h, h.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Update both")
+	gitInCheckout(h, h.repo, "add", "scratch.txt")
+
+	session := connectMCP(h)
+	args := map[string]any{"repository": h.repo, "diff_base": base, "diff_commit_files": true, "diff_paths": []string{":(exclude)excluded.txt"}}
+	preview := mcpJSON[core.WorkerStartPreview](h, session, "preview_worker_start", args)
+	if preview.DiffBase == nil || !preview.DiffBase.CommitFiles {
+		t.Fatalf("preview = %+v", preview)
+	}
+	args["task"] = "Review."
+	receipt := mcpJSON[testReceipt](h, session, "start_worker", args)
+	if result := mcpJSON[testRequest](h, session, "wait_for_reply", map[string]any{"request_id": receipt.RequestID}); result.Status != "completed" {
+		t.Fatalf("request = %+v", result)
+	}
+	status := mcpJSON[diffBaseStatus](h, session, "request_status", map[string]any{"request_id": receipt.RequestID})
+	if status.DiffBase == nil || !status.DiffBase.CommitFiles || status.DiffBase.Incomplete != "" {
+		t.Fatalf("status diff_base = %+v", status.DiffBase)
+	}
+	log := readFile(t, filepath.Join(status.DiffBase.Snapshot, "commits.txt"))
+	newer, older, ok := strings.Cut(log, "Add the marker line")
+	if !ok || !strings.Contains(newer, "Update both") || !strings.Contains(newer, "M\tshared.txt\n") || !strings.Contains(older, "M\tshared.txt\n") ||
+		strings.Contains(log, "excluded.txt") || strings.Contains(log, "scratch.txt") {
+		t.Errorf("commits.txt = %q", log)
+	}
+}

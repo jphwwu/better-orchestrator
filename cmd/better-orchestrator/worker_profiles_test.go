@@ -321,3 +321,14 @@ func TestCLICopilotConfigurationOptionsInStartPreviewAndProfiles(t *testing.T) {
 		t.Fatalf("profile options = %s, %v", data, err)
 	}
 }
+
+func TestCLIDiffCommitFilesOption(t *testing.T) {
+	starter := &profileTestStarter{}
+	args := []string{"--repo", t.TempDir(), "--task", "Review", "--diff-base", "origin/main", "--diff-commit-files"}
+	if err := runStart(t.Context(), starter, args); err != nil || !starter.start.DiffCommitFiles {
+		t.Fatalf("start commit files = %t, %v", starter.start.DiffCommitFiles, err)
+	}
+	if err := runStart(t.Context(), starter, append(args, "--preview")); err != nil || !starter.preview.DiffCommitFiles {
+		t.Fatalf("preview commit files = %t, %v", starter.preview.DiffCommitFiles, err)
+	}
+}

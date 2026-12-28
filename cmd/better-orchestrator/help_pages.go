@@ -135,6 +135,11 @@ request IDs for follow-ups and results.`,
                      Git does not ignore are in the diff. Past the 8 MiB the
                      note names the largest directories and files with their
                      size; leave them out with --diff-paths.
+  --diff-commit-files
+                     With --diff-base, list changed paths under each commit
+                     in commits.txt. Respects --diff-paths. Merges compare
+                     with the first parent. The 1 MiB log limit includes the
+                     paths. The task warns if the lists are incomplete.
   --diff-paths SPEC  Git pathspec that narrows the --diff-base diff, tracked
                      and untracked files alike. Repeat it: *.py includes,
                      ':(exclude)data' excludes, and exclusions alone leave
