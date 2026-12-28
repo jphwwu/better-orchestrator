@@ -542,13 +542,28 @@ func (b *gitBroker) copyIndex(index string, lock *os.File) (int, error) {
 		lock.Close()
 		return 0, fmt.Errorf("open the worktree index: %w", err)
 	default:
-		_, err = io.Copy(lock, current)
+		err = copyGitIndex(lock, current)
 		current.Close()
 		if err = errors.Join(err, lock.Close()); err != nil {
 			return 0, err
 		}
 	}
 	return 0, nil
+}
+
+// Git uses the index mtime to decide when matching size and timestamps
+// still require a content check (racy Git). A newer copy can hide an edit
+// made in the same tick as checkout. Set the time before Git or a reader
+// sees the copy, while it is still private to the broker.
+func copyGitIndex(dst, src *os.File) error {
+	info, err := src.Stat()
+	if err != nil {
+		return fmt.Errorf("stat the source Git index: %w", err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		return err
+	}
+	return os.Chtimes(dst.Name(), time.Time{}, info.ModTime())
 }
 
 func (b *gitBroker) execute(step brokerStep, expected expectedCommit) (int, error) {
