@@ -226,6 +226,15 @@ func runTestCLI(t *testing.T, args ...string) (stdout string, stderr string, sta
 	return output.String(), diagnostic.String(), status
 }
 
+func TestWorkerIDHelpPointsToList(t *testing.T) {
+	for _, command := range []string{"ps", "wait-worktree"} {
+		help := callHelp(t, "help", command)
+		if !strings.Contains(help, "better-orchestrator list") || !strings.Contains(help, "workers[].id") {
+			t.Errorf("help %s does not explain where to find full IDs: %s", command, help)
+		}
+	}
+}
+
 func TestHelpCanFollowOptionsAndPositionalArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"start", "--repo", ".", "--help"},

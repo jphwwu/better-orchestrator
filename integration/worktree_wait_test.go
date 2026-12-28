@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -37,6 +38,49 @@ func TestCLIWaitForWorktreeImmediatelyAfterStart(t *testing.T) {
 	start := cliJSON[worktreeResult](h, "start", "--repo", h.repo, "--role", "writing", "--task", "Write.")
 	tree := cliJSON[worktreeResult](h, "wait-worktree", start.WorkerID)
 	checkReadyCheckout(h, start, tree, head)
+}
+
+func TestPSMineToWriterWorktree(t *testing.T) {
+	h := inClaudeConversation(newSessionFixture(t), deliveryOwnerSession)
+	other := inClaudeConversation(h, deliveryOtherSession)
+	head := commitInitialFile(h)
+	start := func(owner *harness, name string) worktreeResult {
+		return cliJSON[worktreeResult](owner, "start", "--repo", owner.repo, "--role", "writing", "--name", name, "--task", "Write.")
+	}
+	writers := map[string]worktreeResult{"first": start(h, "first"), "second": start(h, "second")}
+	foreign := start(other, "foreign")
+	out, stderr, err := cliOutput(h, "ps", "--mine")
+	if err != nil || stderr != "" || !strings.Contains(out, "SHORT ID") || !strings.Contains(out, "better-orchestrator list") ||
+		strings.Contains(out, "foreign") || strings.Contains(out, foreign.WorkerID) {
+		t.Fatalf("ps --mine = %q, stderr %q, err %v", out, stderr, err)
+	}
+	list := cliJSON[core.WorkerList](h, "list")
+	if len(list.Workers) != len(writers) {
+		t.Fatalf("list returned %d workers, want %d", len(list.Workers), len(writers))
+	}
+	rejected := func(id string) string {
+		stdout, diagnostic, err := cliOutput(h, "wait-worktree", id)
+		if err == nil || stdout != "" || diagnostic == "" {
+			t.Fatalf("rejected worker returned %q, stderr %q, err %v", stdout, diagnostic, err)
+		}
+		return diagnostic
+	}
+	for _, worker := range list.Workers {
+		short := strings.TrimPrefix(worker.ID, "worker_")[:8]
+		if !strings.Contains(out, short+"  "+worker.Name) || strings.Contains(out, worker.ID) {
+			t.Fatalf("ps --mine does not show the short ID for %q: %s", worker.Name, out)
+		}
+		if diagnostic := rejected(short); !strings.Contains(diagnostic, "better-orchestrator list") || strings.Contains(diagnostic, worker.ID) {
+			t.Fatalf("short ID diagnostic = %q", diagnostic)
+		}
+		tree := cliJSON[worktreeResult](h, "wait-worktree", worker.ID)
+		checkReadyCheckout(h, writers[worker.Name], tree, head)
+	}
+	denied := rejected(foreign.WorkerID)
+	if !strings.Contains(denied, "worker not found") || denied != rejected("worker_unknown") ||
+		rejected(strings.TrimPrefix(foreign.WorkerID, "worker_")[:8]) != rejected("UNKNOWN1") {
+		t.Fatal("wait-worktree distinguished a foreign worker from an unknown one")
+	}
 }
 
 func checkReadyCheckout(h *harness, start, tree worktreeResult, head string) {
