@@ -258,12 +258,16 @@ func passedCheckNote(writer Worker, check *CheckRun, revision RequestRevision) s
 	if writer.EnvFile != "" || len(writer.AllowLocalhost) > 0 {
 		with = ", with the writer's test database (env file and localhost ports)"
 	}
-	location := "in the writer's worktree"
-	if len(writer.RequiredCases) > 0 {
-		location = "with a fresh checkout for each required case"
+	var runs []string
+	if n := len(writer.CheckCommands); n > 0 {
+		runs = append(runs, strings.Join(commands[:n], ", then ")+" in the writer's worktree, where ignored files may be present")
+		commands = commands[n:]
 	}
-	return fmt.Sprintf("\n\nThe writer's check passed on the reviewed revision: the service ran %s %s in the host sandbox%s. "+
-		"You cannot run it yourself: this snapshot is not a buildable checkout and you have no database access.", strings.Join(commands, ", then "), location, with)
+	if len(commands) > 0 {
+		runs = append(runs, strings.Join(commands, ", then ")+" in a fresh checkout for each required case")
+	}
+	return fmt.Sprintf("\n\nThe writer's check passed on the reviewed revision: the service ran %s in the host sandbox%s. "+
+		"You cannot run it yourself: this snapshot is not a buildable checkout and you have no database access.", strings.Join(runs, ", then "), with)
 }
 
 func reviewReadPathsPrompt(w Worker) string {

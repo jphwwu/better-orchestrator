@@ -10,6 +10,22 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
+func TestReviewPromptSeparatesLocalCommandsFromFreshCases(t *testing.T) {
+	revision := RequestRevision{Head: "head", Tree: "tree"}
+	required := RequiredCase{Version: "v1", Command: "sh rate", Input: "1", Expected: "700"}
+	writer := Worker{RequiredCases: []RequiredCase{required}}
+	writer.CheckCommands = []string{"sh smoke"}
+	check := &CheckRun{Status: checkPassed, Revision: revision, Commands: []CheckCommandResult{
+		{Command: "sh smoke"},
+		{Command: required.invocation(), Case: &RequiredCaseResult{RequiredCase: required, Actual: "700", Status: checkPassed}},
+	}}
+	note := passedCheckNote(writer, check, revision)
+	if !strings.Contains(note, `"sh smoke" in the writer's worktree, where ignored files may be present`) ||
+		!strings.Contains(note, `"sh rate '1'" in a fresh checkout for each required case`) {
+		t.Fatal(note)
+	}
+}
+
 func TestRequestAcceptanceRequiresCurrentCheckEvidence(t *testing.T) {
 	t.Parallel()
 	revision := RequestRevision{Head: "head", Tree: "tree"}

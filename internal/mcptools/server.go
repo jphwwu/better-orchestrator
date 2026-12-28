@@ -215,7 +215,7 @@ func newServerWithBuild(coordinator Coordinator, info func(context.Context) Sess
 			request, err := coordinator.Status(ctx, input.RequestID, input.IncludeToolGroups)
 			return nil, request.WithTaskLimit(input.IncludeTask), err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "request_changes", Description: "Inspect current worktree changes, the request's check and independent required cases, latest recorded test and independent review. Read acceptance.blockers and acceptance.next_action before taking a change. A completed request alone proves no check or review. Does not read or deliver its reply."},
+	mcp.AddTool(server, &mcp.Tool{Name: "request_changes", Description: "Inspect current worktree changes, the request's check and independent required cases, latest recorded test and independent review. Read acceptance.execution_scope, acceptance.blockers and acceptance.next_action before taking a change. Local checks may use ignored files. Only required cases run in fresh checkouts. A completed request alone proves no check or review. Does not read or deliver its reply."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
 			RequestID string `json:"request_id" jsonschema:"ID of the finished request"`
 			Patch     bool   `json:"patch,omitempty" jsonschema:"Include bounded patches for committed, staged and unstaged changes"`

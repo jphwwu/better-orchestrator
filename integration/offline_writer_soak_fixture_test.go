@@ -30,8 +30,12 @@ func commitFromSoakAppServer(dec *json.Decoder, enc *json.Encoder, turn, token s
 		return err
 	}
 
+	return commitFixtureFiles(dec, enc, turn, "shared.txt", token)
+}
+
+func commitFixtureFiles(dec *json.Decoder, enc *json.Encoder, turn, files, message string) error {
 	type packet = map[string]any
-	for i, command := range []string{"git add shared.txt", "git commit -m " + token} {
+	for i, command := range []string{"git add " + files, "git commit -m " + message} {
 		if err := enc.Encode(packet{"id": 920 + i, "method": "item/tool/call", "params": packet{
 			"threadId": "thread", "turnId": turn, "callId": fmt.Sprintf("soak-%d", i),
 			"tool": "worktree_git", "arguments": packet{"command": command},

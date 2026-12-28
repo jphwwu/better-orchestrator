@@ -235,6 +235,9 @@ func (g *guideSession) summary(ctx context.Context, r core.CoordinatorRequest) e
 		state = "Ready for individual inspection"
 	}
 	fmt.Fprintf(out, "  %s. Check result %s, check %s, required cases %s.\n", state, guideCheckResult(changes), a.CheckMatch, a.RequiredCases)
+	if a.ExecutionScope != "" {
+		fmt.Fprintf(out, "  %s\n", strings.ReplaceAll(a.ExecutionScope, "\n", "\n  "))
+	}
 	for _, blocker := range a.Blockers {
 		fmt.Fprintf(out, "  • %q\n", blocker)
 	}

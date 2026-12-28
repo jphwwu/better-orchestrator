@@ -486,6 +486,10 @@ func serveSessionFixture() error {
 				soakToken, task = token, pendingQuestionTask
 			}
 			switch task {
+			case rateFixtureTask, trackedRateFixtureTask:
+				if err := commitRateFixture(dec, enc, turnID, task == trackedRateFixtureTask); err != nil {
+					return err
+				}
 			case sandboxEvidenceTask:
 				if err := sandboxEvidenceFixture(dec, enc, turnID); err != nil {
 					return err

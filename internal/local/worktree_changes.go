@@ -87,6 +87,9 @@ func (c *Client) InspectRequestChanges(ctx context.Context, requestID string, pa
 		path += "?patch=true"
 	}
 	result, err := call[core.RequestChanges](ctx, c, http.MethodGet, path, nil)
+	if err == nil {
+		result.VerifyExecutionScope()
+	}
 	missingCoverage := result.Acceptance.Ready && (result.Acceptance.ReviewRequired || result.Review != nil) && (result.Review == nil || result.Review.Snapshot == "")
 	missingTransfer := result.Acceptance.Ready && (result.Transfer.Match != "verified" || result.Transfer.HeadTree == "" ||
 		result.Transfer.Tree != result.Transfer.HeadTree || result.Transfer.Tree != result.Worktree.Revision.Tree)

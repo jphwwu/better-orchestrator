@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -68,6 +69,9 @@ func acceptanceLines(c *core.RequestChanges, width int) []string {
 		"Acceptance · " + state + " · Request " + oneLine(c.RequestID) + " · " + oneLine(c.RequestStatus),
 		"Writer tests " + oneLine(tests) + " · Required cases " + oneLine(cases),
 		"Check " + oneLine(check) + " · Review " + oneLine(review) + " · Current " + evidenceRevision(c.Worktree.Revision),
+	}
+	if a.ExecutionScope != "" {
+		lines = append(lines, strings.Split(clean(a.ExecutionScope), "\n")...)
 	}
 	if c.Transfer.Match != "" {
 		transfer := "Transfer · " + oneLine(c.Transfer.Match) + " · HEAD tree " + shortEvidenceID(c.Transfer.HeadTree)
