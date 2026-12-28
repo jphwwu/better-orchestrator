@@ -147,7 +147,7 @@ func (m *model) scrollPane(direction int) {
 
 func (m *model) scrollWorktreeChanges(delta int) {
 	area := m.geometry().history
-	lines := m.worktreeChangesLines(max(1, area.w-4))
+	lines := m.worktreeChangesLines(worktreeChangesWidth(area))
 	maxStart := max(0, len(lines)-m.worktreeChangesHeight())
 	m.changes.offset = min(maxStart, max(0, m.changes.offset+delta))
 }
@@ -156,9 +156,14 @@ func (m model) worktreeChangesHeight() int {
 	return max(1, m.geometry().history.h-2)
 }
 
+// Reserve a column for the scroll markers so a page boundary never clips evidence.
+func worktreeChangesWidth(area rect) int {
+	return max(1, area.w-5)
+}
+
 func (m model) visibleWorktreeChanges(area rect) []string {
 	s := m.theme()
-	width := max(1, area.w-4)
+	width := worktreeChangesWidth(area)
 	lines := m.worktreeChangesLines(width)
 	height := m.worktreeChangesHeight()
 	start := min(m.changes.offset, max(0, len(lines)-height))
@@ -166,10 +171,10 @@ func (m model) visibleWorktreeChanges(area rect) []string {
 	visible := lines[start:end]
 
 	if start > 0 {
-		visible[0] = fit(visible[0], max(0, width-2)) + s.muted.Render(" ↑")
+		visible[0] = fit(visible[0], width) + s.muted.Render("↑")
 	}
-	if end < len(lines) {
-		visible[len(visible)-1] = fit(visible[len(visible)-1], max(0, width-2)) + s.muted.Render(" ↓")
+	if end < len(lines) && (start == 0 || len(visible) > 1) {
+		visible[len(visible)-1] = fit(visible[len(visible)-1], width) + s.muted.Render("↓")
 	}
 	return visible
 }
@@ -180,6 +185,9 @@ func (m model) worktreeChangesLines(width int) []string {
 	var lines []string
 	if m.decisionInspection.view != decisionDiff {
 		lines = append(lines, "R refresh changes, evidence and GitHub")
+		if pane.github.input != nil {
+			lines = append(lines, m.githubPRLines(width)...)
+		}
 	}
 	worker := m.data.Workers[m.selected]
 	newHold := worker.WorktreeHold != "" && (data.Recovery == nil || worker.WorktreeHold != data.Recovery.Hold)
@@ -200,54 +208,33 @@ func (m model) worktreeChangesLines(width int) []string {
 			lines = append(lines, "Acceptance unavailable · request or review changed · R refresh")
 			inspection = nil
 		} else {
-			lines = append(lines, acceptanceLines(inspection, width)...)
+			lines = append(lines, acceptanceStatusLines(inspection)...)
+			if failure := firstFailedCheckLine(inspection.Check); failure != "" {
+				lines = append(lines, failure)
+			}
+			lines = append(lines, "Next · "+oneLine(inspection.Acceptance.NextAction))
 		}
 	} else if m.client != nil && worker.Role == "writing" {
 		lines = append(lines, "Acceptance unavailable · refresh after the request finishes")
 	}
 
-	if data.Path != "" {
-		lines = append(lines, "Worktree "+strconv.QuoteToGraphic(data.Path), "Branch "+clean(data.Branch), "Base commit "+clean(data.BaseCommit))
-		if data.CurrentBranch != "" && data.CurrentBranch != data.Branch {
-			lines = append(lines, "Current branch "+clean(data.CurrentBranch))
-		}
-	}
+	// Keep any active hold, including one reported by the inspection itself,
+	// ahead of the files and patches.
+	recovery := data.Recovery
+	blockedRecovery := recovery != nil && (recovery.Hold != "" || recovery.GitOperation != "" || recovery.Unavailable != "")
 
-	revision := data.Revision
+	var recoveryLines []string
 	if pane.load == nil && pane.err == nil {
-		wipAction := data.Recovery != nil && data.Recovery.WIPEvidence != ""
-		lines = append(lines, worktreeRecoveryLines(data.Recovery, (inspection == nil || wipAction) && !newHold && !pane.holdObserved)...)
+		wipAction := recovery != nil && recovery.WIPEvidence != ""
+		recoveryLines = worktreeRecoveryLines(recovery, (inspection == nil || wipAction) && !newHold && !pane.holdObserved)
+		if blockedRecovery {
+			lines = append(lines, recoveryLines...)
+			recoveryLines = nil
+		}
 	}
 	if inspection == nil && (newHold || pane.holdObserved) {
 		lines = append(lines, "Next · Inspect the hold and refresh the evidence after settlement.")
 	}
-	if pane.load != nil || pane.err != nil || data.Unavailable != "" || worker.WorktreeHold != "" ||
-		(data.Recovery != nil && (data.Recovery.Hold != "" || data.Recovery.GitOperation != "" || data.Recovery.Unavailable != "")) ||
-		(pane.inspection != nil && inspection == nil) {
-		revision = core.RequestRevision{Unavailable: true}
-	}
-	test := m.latestTestRun()
-	if inspection != nil {
-		test = inspection.Test
-	} else if test != nil {
-		test.Match = test.MatchRevision(revision)
-	}
-	lines = append(lines, testRunLines(test)...)
-	if inspection != nil {
-		if test != nil {
-			lines = append(lines, "Tested "+evidenceRevision(test.Revision))
-		}
-		for _, line := range checkLines(inspection.Check) {
-			lines = append(lines, clean(line))
-		}
-	}
-	for _, line := range m.worktreeReviewLines(worker, revision) {
-		lines = append(lines, clean(line))
-	}
-	if m.decisionInspection.view != decisionDiff {
-		lines = append(lines, m.githubPRLines(width)...)
-	}
-
 	switch {
 	case pane.load != nil:
 		lines = append(lines, "Inspecting worktree…")
@@ -257,6 +244,22 @@ func (m model) worktreeChangesLines(width int) []string {
 		lines = append(lines, clean(data.Unavailable))
 	default:
 		lines = append(lines, worktreeFileLines(data, width)...)
+	}
+	if inspection != nil {
+		lines = append(lines, acceptanceGuidanceLines(inspection.Acceptance, width)...)
+		// A patch can span many screens. Keep the transfer verdict and
+		// required case results with the check they qualify.
+		lines = append(lines, acceptanceEvidenceLines(inspection)...)
+		for _, line := range checkLines(inspection.Check) {
+			lines = append(lines, clean(line))
+		}
+	}
+
+	if data.Path != "" {
+		lines = append(lines, "Worktree "+strconv.QuoteToGraphic(data.Path), "Branch "+clean(data.Branch), "Base commit "+clean(data.BaseCommit))
+		if data.CurrentBranch != "" && data.CurrentBranch != data.Branch {
+			lines = append(lines, "Current branch "+clean(data.CurrentBranch))
+		}
 	}
 
 	wrapped := strings.Split(ansi.Hardwrap(strings.Join(lines, "\n"), width, true), "\n")
@@ -274,7 +277,43 @@ func (m model) worktreeChangesLines(width int) []string {
 		}
 	}
 
+	lines = append(recoveryLines, m.worktreeEvidenceLines(worker, inspection, blockedRecovery, width)...)
+	if len(lines) != 0 {
+		wrapped = append(wrapped, strings.Split(ansi.Hardwrap(strings.Join(lines, "\n"), width, true), "\n")...)
+	}
 	return wrapped
+}
+
+func (m model) worktreeEvidenceLines(worker core.Worker, inspection *core.RequestChanges, blockedRecovery bool, width int) []string {
+	pane := m.changes
+	data := pane.data
+	revision := data.Revision
+	var lines []string
+	if pane.load != nil || pane.err != nil || data.Unavailable != "" || worker.WorktreeHold != "" ||
+		blockedRecovery || (pane.inspection != nil && inspection == nil) {
+		revision = core.RequestRevision{Unavailable: true}
+	}
+	test := m.latestTestRun()
+	if inspection != nil {
+		test = inspection.Test
+	} else if test != nil {
+		test.Match = test.MatchRevision(revision)
+	}
+	lines = append(lines, testRunLines(test)...)
+	if inspection != nil {
+		if test != nil {
+			lines = append(lines, "Tested "+evidenceRevision(test.Revision))
+		}
+		lines = append(lines, acceptanceIdentifierLines(inspection)...)
+	}
+	for _, line := range m.worktreeReviewLines(worker, revision) {
+		lines = append(lines, clean(line))
+	}
+	if m.decisionInspection.view != decisionDiff && pane.github.input == nil {
+		lines = append(lines, m.githubPRLines(width)...)
+	}
+
+	return lines
 }
 
 func (m model) worktreeReviewLines(worker core.Worker, revision core.RequestRevision) []string {

@@ -98,7 +98,7 @@ func TestF10ShowsBlockedFreshCheckoutAndNextActionInStandardWindow(t *testing.T)
 func TestReviewCoverageShowsSourcesApartFromReviewerClaims(t *testing.T) {
 	review := &core.Review{Snapshot: "example", Sources: []core.ReviewSource{{ID: "CODING_STANDARDS.md", File: "standards.txt"}}, Reviewers: []core.ReviewerResult{{WorkerID: "reader", Coverage: []core.ReviewClaim{{Source: "CODING_STANDARDS.md", Status: "unchecked", Reason: "Rule unavailable", Line: 2, Quote: "Check both paths"}}}}}
 	c := &core.RequestChanges{Review: review}
-	for _, lines := range [][]string{acceptanceLines(c, 120), testModel(120, 50).reviewPanelLines(review), {review.Report()}} {
+	for _, lines := range [][]string{acceptanceEvidenceLines(c), testModel(120, 50).reviewPanelLines(review), {review.Report()}} {
 		text := strings.Join(lines, "\n")
 		for _, part := range []string{"Snapshot source", "CODING_STANDARDS.md", "Reviewer claim", "unchecked", "Rule unavailable", "Check both paths"} {
 			if !strings.Contains(text, part) {

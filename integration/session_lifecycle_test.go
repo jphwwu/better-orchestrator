@@ -491,6 +491,10 @@ func serveSessionFixture() error {
 					return err
 				}
 				continue
+			case greetingFixtureTask:
+				if err := commitGreetingFixture(dec, enc, turnID); err != nil {
+					return err
+				}
 			case rateFixtureTask, trackedRateFixtureTask:
 				if err := commitRateFixture(dec, enc, turnID, task == trackedRateFixtureTask); err != nil {
 					return err

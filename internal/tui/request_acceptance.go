@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -36,7 +37,7 @@ func inspectionHistory(w core.Worker) []string {
 	return w.RequestIDs
 }
 
-func acceptanceLines(c *core.RequestChanges, width int) []string {
+func acceptanceStatusLines(c *core.RequestChanges) []string {
 	a := c.Acceptance
 	state := "blocked"
 	if a.Ready {
@@ -65,20 +66,17 @@ func acceptanceLines(c *core.RequestChanges, width int) []string {
 	if cases == "" {
 		cases = "unavailable"
 	}
-	lines := []string{
+	return []string{
 		"Acceptance · " + state + " · Request " + oneLine(c.RequestID) + " · " + oneLine(c.RequestStatus),
 		"Writer tests " + oneLine(tests) + " · Required cases " + oneLine(cases),
-		"Check " + oneLine(check) + " · Review " + oneLine(review) + " · Current " + evidenceRevision(c.Worktree.Revision),
+		"Check " + oneLine(check) + " · Review " + oneLine(review),
 	}
+}
+
+func acceptanceGuidanceLines(a core.Acceptance, width int) []string {
+	var lines []string
 	if a.ExecutionScope != "" {
 		lines = append(lines, strings.Split(clean(a.ExecutionScope), "\n")...)
-	}
-	if c.Transfer.Match != "" {
-		transfer := "Transfer · " + oneLine(c.Transfer.Match) + " · HEAD tree " + shortEvidenceID(c.Transfer.HeadTree)
-		if c.Transfer.Tree != c.Transfer.HeadTree || c.Transfer.Match != "verified" {
-			transfer += " · HEAD + patches tree " + shortEvidenceID(c.Transfer.Tree)
-		}
-		lines = append(lines, transfer)
 	}
 	// Keep each reason together when it fits on a line of its own.
 	for i, reason := range a.Blockers {
@@ -92,7 +90,18 @@ func acceptanceLines(c *core.RequestChanges, width int) []string {
 		}
 		lines = append(lines, part)
 	}
-	lines = append(lines, "Next · "+oneLine(a.NextAction))
+	return lines
+}
+
+func acceptanceEvidenceLines(c *core.RequestChanges) []string {
+	lines := []string{"Current " + evidenceRevision(c.Worktree.Revision)}
+	if c.Transfer.Match != "" {
+		transfer := "Transfer · " + oneLine(c.Transfer.Match) + " · HEAD tree " + shortEvidenceID(c.Transfer.HeadTree)
+		if c.Transfer.Tree != c.Transfer.HeadTree || c.Transfer.Match != "verified" {
+			transfer += " · HEAD + patches tree " + shortEvidenceID(c.Transfer.Tree)
+		}
+		lines = append(lines, transfer)
+	}
 	if c.Check != nil {
 		lines = append(lines, "Checked "+evidenceRevision(c.Check.Revision)+" · Finished "+evidenceRevision(c.FinishedRevision))
 	} else if c.FinishedRevision != c.Worktree.Revision {
@@ -110,11 +119,68 @@ func acceptanceLines(c *core.RequestChanges, width int) []string {
 	return lines
 }
 
+func acceptanceIdentifierLines(c *core.RequestChanges) []string {
+	lines := appendFullRevision(nil, "Current", c.Worktree.Revision)
+	lines = appendFullRevision(lines, "Finished", c.FinishedRevision)
+	if c.Check != nil {
+		lines = appendFullRevision(lines, "Checked", c.Check.Revision)
+	}
+	if c.Test != nil {
+		lines = appendFullRevision(lines, "Tested", c.Test.Revision)
+	}
+	if c.Review != nil {
+		lines = appendFullRevision(lines, "Review snapshot", c.Review.Revision)
+	}
+	if len(c.Transfer.HeadTree) > evidenceIDPrefix {
+		lines = append(lines, "Transfer HEAD tree "+oneLine(c.Transfer.HeadTree))
+	}
+	if c.Transfer.Tree != c.Transfer.HeadTree && len(c.Transfer.Tree) > evidenceIDPrefix {
+		lines = append(lines, "Transfer HEAD + patches tree "+oneLine(c.Transfer.Tree))
+	}
+	return lines
+}
+
+const evidenceIDPrefix = 12
+
+func appendFullRevision(lines []string, label string, r core.RequestRevision) []string {
+	if r.Unavailable {
+		return lines
+	}
+	for _, field := range []struct{ name, value string }{
+		{"HEAD", r.Head}, {"tree", r.Tree}, {"changes", r.Changes},
+	} {
+		if len(field.value) > evidenceIDPrefix {
+			lines = append(lines, label+" "+field.name+" "+oneLine(field.value))
+		}
+	}
+	return lines
+}
+
+func firstFailedCheckLine(check *core.CheckRun) string {
+	if check == nil {
+		return ""
+	}
+	for _, command := range check.Commands {
+		if !command.Failed() {
+			continue
+		}
+		label := "✕ " + oneLine(command.Command)
+		if command.Case != nil && !command.TimedOut {
+			return fmt.Sprintf("%s · Fresh checkout case failed (exit %d)", label, command.ExitCode)
+		}
+		if command.Case != nil {
+			label += " · Fresh checkout"
+		}
+		return label + " · " + command.Outcome()
+	}
+	return ""
+}
+
 func shortEvidenceID(id string) string {
 	if id == "" {
 		return "unknown"
 	}
-	return oneLine(id[:min(len(id), 12)])
+	return oneLine(id[:min(len(id), evidenceIDPrefix)])
 }
 
 func evidenceRevision(r core.RequestRevision) string {
