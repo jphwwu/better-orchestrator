@@ -1,6 +1,9 @@
 package core
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+)
 
 // Acceptance describes the evidence at inspection time. Ready still leaves
 // test coverage and the decision to take the change to the coordinator.
@@ -66,7 +69,19 @@ func (s *Service) reviewRequiredLocked(w *Worker, r *Request) bool {
 }
 
 func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Acceptance {
-	a := Acceptance{CheckMatch: "unverified", ReviewRequired: c.Review != nil || s.reviewRequiredLocked(&w, &r)}
+	a := Acceptance{CheckMatch: "unverified"}
+	if w.Role == readOnly {
+		a.RequiredCases = "not configured"
+		a.block("read-only request: no writer worktree is assigned",
+			fmt.Sprintf("Use reply %[1]s or status %[1]s to read the answer. In MCP, call request_status with request_id %[1]s.", r.RequestID))
+		return a
+	}
+	if w.Role != writing {
+		a.RequiredCases = "unverified"
+		a.block("worker role unavailable", "Inspect status "+r.RequestID+" or MCP request_status for this request.")
+		return a
+	}
+	a.ReviewRequired = c.Review != nil || s.reviewRequiredLocked(&w, &r)
 	tree := c.Worktree
 	current := tree.evidenceRevision()
 	if recovery := tree.Recovery; recovery != nil {
@@ -86,7 +101,7 @@ func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Accept
 	if w.LatestRequestID != r.RequestID || w.Status != ready {
 		a.block("not the latest idle request", "Inspect the latest request after the writer finishes.")
 	}
-	if w.Role != writing || w.Worktree == nil || w.WorktreeRemoved || w.WorktreeHandedTo != "" || s.setAside[w.ID] ||
+	if w.Worktree == nil || w.WorktreeRemoved || w.WorktreeHandedTo != "" || s.setAside[w.ID] ||
 		tree.Unavailable != "" || s.removing[w.Worktree.Path] || w.Worktree.Path != tree.Path || w.Worktree.BaseCommit != tree.BaseCommit {
 		a.block("writing worktree unavailable", "Locate the assigned worktree and inspect again.")
 		current = RequestRevision{}

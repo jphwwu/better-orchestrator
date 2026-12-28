@@ -327,6 +327,9 @@ func TestRequestChangesSelectHistoryOnlyThroughRequestedTurn(t *testing.T) {
 	w := &workerRun{worker: Worker{ID: "worker", RequestIDs: []string{"one", "two", "three"}}}
 	s := &Service{requestState: requestState{requests: map[string]*requestRun{"one": {request: one}, "two": {request: two}, "three": {request: three}}, workers: []*workerRun{w}}}
 	review := inspectChanges(t, s, "two", false)
+	if review.Acceptance.Ready || !slices.Contains(review.Acceptance.Blockers, "worker role unavailable") || len(review.Acceptance.Blockers) != 1 {
+		t.Fatalf("history without a role: %+v", review.Acceptance)
+	}
 	if review.Test.RequestID != "one" || review.Test.Command != "make test" || review.Test.Result != "passed" || review.Test.Match != "unverified" ||
 		!review.Test.RequestStartedAt.Equal(one.StartedAt) || review.Test.Revision.Head != "" || review.Worktree.Unavailable != "No assigned worktree" {
 		t.Fatalf("historical test: %+v", review)
