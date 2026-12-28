@@ -175,13 +175,11 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 		info.branch = ""
 	}
 	var details []string
-	if worker.ProgressCheck != nil {
-		details = append(details, base.Foreground(s.palette.warning).Render(progressCheckLabel))
-	}
 	if resultDetail != "" {
 		details = append(details, base.Foreground(s.palette.warning).Render(resultDetail))
 	}
 	if worker.ProgressCheck != nil {
+		details = append(details, base.Foreground(s.palette.warning).Render(progressCheckLabel))
 		if activity := latestWorkerActivity(worker); activity != "" {
 			details = append(details, muted.Render(activity))
 		}

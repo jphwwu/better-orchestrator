@@ -111,7 +111,7 @@ func (s *theme) workerCard(worker core.Worker, info cardInfo, width int, selecte
 	bodyWidth := width - 4
 
 	body := []string{info.styledText(s, lipgloss.NewStyle())}
-	if note := info.olderFailuresText(); note != "" {
+	if note := info.resultDetail(); note != "" {
 		body = append(body, s.warning.Render(note))
 	}
 	switch branch := s.branchRow(info, bodyWidth, lipgloss.NewStyle()); {

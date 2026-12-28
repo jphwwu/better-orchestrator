@@ -39,13 +39,14 @@ type cardInfo struct {
 	branch                string
 	counts                changeCount
 	warning               string
+	requestNote           string
 	completedAfterFailure bool
 	olderUnreadFailures   int
 }
 
 func (m model) cardInfo(worker core.Worker) cardInfo {
 	state := m.workerState(worker)
-	info := cardInfo{state: state, word: stateWord(m.data, worker, state)}
+	info := cardInfo{state: state, word: stateWord(m.data, worker, state), requestNote: requestNote(m.data, worker)}
 	if worker.Status == "ready" && !worker.Closed {
 		info.warning = checkWarning(m.data.Requests[worker.LatestRequestID])
 	}
@@ -77,6 +78,26 @@ func (m model) cardInfo(worker core.Worker) cardInfo {
 	return info
 }
 
+// Recovery makes the worker available again. Its request status is the
+// evidence of interruption, even without a reply, read marker or finish time.
+func requestNote(data core.Snapshot, worker core.Worker) string {
+	latest := data.Requests[worker.LatestRequestID]
+	if worker.Status == "ready" {
+		if latest.Status == "interrupted" {
+			return "interrupted"
+		}
+		if (worker.LatestRequestID != "" || len(worker.RequestIDs) > 0) && !core.RequestFinished(latest.Status) {
+			return "outcome unknown"
+		}
+	}
+	for _, id := range worker.RequestIDs {
+		if id != worker.LatestRequestID && data.Requests[id].Status == "interrupted" {
+			return "prior interruption"
+		}
+	}
+	return ""
+}
+
 // stateWord is the state in words. A worker that waits keeps the status word
 // the service reported.
 func stateWord(data core.Snapshot, worker core.Worker, state workerState) string {
@@ -106,6 +127,9 @@ func readyStateWord(data core.Snapshot, worker core.Worker, word string) string 
 		return word
 	}
 	latest := data.Requests[worker.LatestRequestID]
+	if word == stateReady.label() && !latest.HasResult() && (worker.LatestRequestID != "" || len(worker.RequestIDs) > 0) {
+		word = "ready"
+	}
 	if worker.Role == writingRole && !worker.Commit.NoCommit() && core.RequestFinished(latest.Status) {
 		switch {
 		case latest.Commits != nil && *latest.Commits == 0:
@@ -170,10 +194,18 @@ func (info cardInfo) olderFailuresText() string {
 	}
 }
 
+func (info cardInfo) resultDetail() string {
+	failures := info.olderFailuresText()
+	if info.requestNote == "" || failures == "" {
+		return info.requestNote + failures
+	}
+	return info.requestNote + partSeparator + failures
+}
+
 // compactResult moves the retry's worktree note onto the detail row so the
 // title has room for the name and the completed result.
 func (info cardInfo) compactResult() (cardInfo, string) {
-	detail := info.olderFailuresText()
+	detail := info.resultDetail()
 	if info.completedAfterFailure {
 		prefix := ""
 		if info.warning != "" {

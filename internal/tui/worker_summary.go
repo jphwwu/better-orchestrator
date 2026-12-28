@@ -14,6 +14,9 @@ type WorkerSummary struct {
 	// Glyph and Word describe the worker's state and unread failure indicator.
 	Glyph string
 	Word  string
+	// RequestNote records an interruption or an unknown outcome separately
+	// from worker availability and unread results.
+	RequestNote string
 	// Color is the state's color in the default theme.
 	Color lipgloss.TerminalColor
 	// Needs names what waits for the user: "approval", "question" or "both".
@@ -46,7 +49,8 @@ func SummarizeWorker(data core.Snapshot, worker core.Worker, now time.Time) Work
 
 	summary := WorkerSummary{
 		Glyph: state.glyph(), Word: stateWord(data, worker, state), Color: state.color(&themes[0]),
-		Runtime: worker.Runtime.Label(), Model: effectiveWorkerModel(worker),
+		RequestNote: requestNote(data, worker),
+		Runtime:     worker.Runtime.Label(), Model: effectiveWorkerModel(worker),
 	}
 	switch {
 	case counts[approvalAttention] > 0 && counts[questionAttention] > 0:
