@@ -253,6 +253,10 @@ func (s *Service) waitDeliveryLocked(ctx context.Context, wait deliveryWait) (de
 				return deliveryReturn{}, ErrProgressCheckClient
 			}
 			returned := deliveryReturn{id: bundle.ID, repeat: true, brief: bundle.Brief, statuses: slices.Clone(bundle.Content), more: bundle.More, wokeFor: WokeForRepeat}
+			for i := range returned.statuses {
+				status := &returned.statuses[i]
+				status.RequestWorktreeOutcome = status.displayWorktreeOutcome()
+			}
 			s.markResolvedProgressChecksLocked(returned.statuses)
 			if wait.run {
 				verdict := quiescence(s.runStateLocked(wait.scope, nil))

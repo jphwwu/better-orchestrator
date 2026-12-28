@@ -100,6 +100,9 @@ func (s *Service) StartIndependentReview(ctx context.Context, input ReviewReques
 		return Receipt{}, fmt.Errorf("cannot capture current worktree: %s", snapshot.Incomplete)
 	}
 	if !snapshot.hasChanges() {
+		if snapshot.Incomplete != "" {
+			return Receipt{}, errors.New(snapshot.Incomplete)
+		}
 		return Receipt{}, errors.New("worktree has no changes to review")
 	}
 

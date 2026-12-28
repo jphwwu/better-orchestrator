@@ -237,6 +237,8 @@ func TestRunWaitShowsWriterWorktreeOutcomeAndWIPCommit(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"commits":0,"uncommitted":false,"wip_commit":"0123456789abcdef"}`), request); err != nil {
 		t.Fatal(err)
 	}
+	request.FinishedRevision = RequestRevision{Head: request.WIPCommit, Tree: "saved-tree"}
+	request.CleanTree = request.FinishedRevision.Tree
 	full := f.returned(f.waitRun(bundleOwner, RunWaitInput{RunLabel: runLabel, UntilQuiescent: true}))
 	requireRunBundle(t, full, WokeForFailure, "request_1")
 	assertWorktreeOutcome(t, full.Entries[0], "0", "false", "")

@@ -26,16 +26,7 @@ func captureRequestWorktreeOutcome(ctx context.Context, w Worker, r Request, fin
 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	dirty := finish.Changes != ""
-	if dirty {
-		outcome.Uncommitted = &dirty
-	} else if finish.canMatch() && finish.Tree != "" {
-		// Git status can miss mode changes or trust a stale stat cache.
-		if tree := commitContentTree(ctx, w.Worktree.Path, finish.Head); tree != "" {
-			dirty = tree != finish.Tree
-			outcome.Uncommitted = &dirty
-		}
-	}
+	outcome.Uncommitted = finish.uncommitted(ctx, w.Worktree.Path)
 	start := r.Revision
 	if (start.Head == "" && !start.Unborn) || (start.Head != "" && finish.Unborn) || r.WIPMessage == unnamedWIPMessage || r.WIPMessage == uncertainWIPMessage {
 		return outcome
@@ -66,6 +57,20 @@ func captureRequestWorktreeOutcome(ctx context.Context, w Worker, r Request, fin
 	outcome.Commits = &count
 	if outcome.Uncommitted != nil {
 		outcome.WorktreeOutcome = ""
+	}
+	return outcome
+}
+
+// Earlier services inferred a clean worktree from Git status alone.
+// Project uncertainty on reads, without editing history or reinterpreting a
+// finished request from a checkout that may have changed or disappeared.
+func (r Request) displayWorktreeOutcome() RequestWorktreeOutcome {
+	outcome := r.RequestWorktreeOutcome.snapshot()
+	finish := r.FinishedRevision
+	if outcome.Uncommitted != nil && !*outcome.Uncommitted &&
+		(!finish.canMatch() || finish.Unborn || finish.Changes != "" || r.CleanTree == "" || finish.Tree != r.CleanTree) {
+		outcome.Uncommitted = nil
+		outcome.WorktreeOutcome = "unknown"
 	}
 	return outcome
 }

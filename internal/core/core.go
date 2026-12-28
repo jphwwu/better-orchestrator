@@ -250,6 +250,9 @@ type Request struct {
 	RestartOf   string       `json:"restart_of,omitempty"`
 
 	FinishedRevision RequestRevision `json:"finished_revision,omitzero"`
+	// CleanTree is the tree verified against HEAD at completion. Preserve
+	// it in both request history and independent delivery bundle records.
+	CleanTree string `json:"clean_tree,omitempty"`
 	RequestWorktreeOutcome
 	// Check is the outcome of the worker's check commands, run after the
 	// request's turn and before any review (check.go).
@@ -565,6 +568,7 @@ type workerRun struct {
 }
 
 type requestRun struct {
+	startDirty       *bool // For the revision notice sent to this turn only.
 	unrecordedEnd    bool
 	budgetReserved   bool
 	budgetReturned   bool
@@ -1575,7 +1579,7 @@ func (w Worker) snapshot() Worker {
 }
 
 func (r Request) snapshot() Request {
-	r.RequestWorktreeOutcome = r.RequestWorktreeOutcome.snapshot()
+	r.RequestWorktreeOutcome = r.displayWorktreeOutcome()
 	r.Reviewer = r.Reviewer.snapshot()
 	r.IgnoredProfileFields = slices.Clone(r.IgnoredProfileFields)
 	r.MCPTitleCoverage = slices.Clone(r.MCPTitleCoverage)
@@ -1904,6 +1908,9 @@ func (s *Service) completeLocked(run *workerRun, request *requestRun, reply stri
 	end := run.ending(request, status, nil)
 	end.request.FinishedRevision, end.request.Reply = evidence.revision, reply
 	end.request.RequestWorktreeOutcome = evidence.worktreeOutcome
+	if dirty := evidence.worktreeOutcome.Uncommitted; dirty != nil && !*dirty {
+		end.request.CleanTree = evidence.revision.Tree
+	}
 	if runError != nil {
 		end.request.Error = runError.Error()
 		end.request.UncertainWrite = errors.Is(runError, worker.ErrUncertainWrite)

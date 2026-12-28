@@ -30,7 +30,28 @@ type RequestRevision struct {
 	Unavailable       bool   `json:"unavailable,omitempty"`
 }
 
-func (r RequestRevision) task(task string) string {
+// Git can miss an executable bit or trust a stale stat cache. A missing
+// comparison is unknown, even when Git reported no changes.
+func (r RequestRevision) uncommitted(ctx context.Context, checkout string) *bool {
+	if r.Unavailable {
+		return nil
+	}
+	dirty := r.Changes != ""
+	if dirty {
+		return &dirty
+	}
+	if !r.canMatch() || r.Tree == "" {
+		return nil
+	}
+	tree := commitContentTree(ctx, checkout, r.Head)
+	if tree == "" {
+		return nil
+	}
+	dirty = tree != r.Tree
+	return &dirty
+}
+
+func (r RequestRevision) task(task string, dirty *bool) string {
 	state := "HEAD " + r.Head
 	switch {
 	case r.Unborn:
@@ -40,10 +61,12 @@ func (r RequestRevision) task(task string) string {
 	}
 
 	switch {
-	case r.Unavailable:
+	case r.Unavailable || r.TreeUnavailable || r.Tree == "" || (!r.Unborn && r.Changes == "" && dirty == nil):
 		state += ", uncommitted changes unavailable."
 	case r.Changes != "":
 		state += ", changes " + r.Changes + "."
+	case dirty != nil && *dirty:
+		state += ", local files or executable modes differ from HEAD. Preserve local changes."
 	default:
 		state += " (clean)."
 	}
@@ -70,8 +93,14 @@ func (s *Service) recordRequestRevision(run *workerRun, request *requestRun, che
 		revision = checkoutRevision(ctx, checkout)
 	}
 
+	// A reviewer receives a snapshot directory, not the writer's Git checkout.
+	var dirty *bool
+	if w.ReviewOf == "" {
+		dirty = revision.uncommitted(ctx, checkout)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	request.startDirty = dirty
 	next := request.request
 	next.Revision = revision
 	if correction {
