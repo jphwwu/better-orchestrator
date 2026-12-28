@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestRequestAcceptanceRequiresReproducibleContent(t *testing.T) {
@@ -45,20 +44,7 @@ func TestRequestAcceptanceRequiresReproducibleContent(t *testing.T) {
 				}
 			}
 			if tc.hiddenBytes {
-				// Pin the stat cache to an old timestamp so Git never needs to
-				// rehash a racy entry, even on a subsecond filesystem.
-				git("config", "core.trustctime", "false")
-				git("config", "core.checkStat", "minimal")
-				old := time.Unix(1600000000, 0)
-				stamp := func() {
-					if err := os.Chtimes(filepath.Join(f.checkout, "answer"), old, old); err != nil {
-						t.Fatal(err)
-					}
-				}
-				stamp()
-				git("update-index", "--refresh")
-				f.edit("21\n")
-				stamp()
+				hideSameSizeEdit(t, f.checkout, "answer")
 			}
 			if tc.staged {
 				f.edit("staged\n")

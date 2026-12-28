@@ -18,13 +18,18 @@ func cleanupRepository(t *testing.T) string {
 	return repo
 }
 
+func hideTaxEdit(t *testing.T, path string) {
+	t.Helper()
+	hideSameSizeEdit(t, path, "tax.txt")
+}
+
 // Cache a deliberately old timestamp, then restore it after a same-size
 // edit. Git will trust that timestamp independently of the filesystem clock.
-func hideTaxEdit(t *testing.T, path string) {
+func hideSameSizeEdit(t *testing.T, path, name string) {
 	t.Helper()
 	closeGit(t, path, "config", "core.trustctime", "false")
 	closeGit(t, path, "config", "core.checkStat", "minimal")
-	file := filepath.Join(path, "tax.txt")
+	file := filepath.Join(path, name)
 	stamp := time.Unix(1000000000, 0)
 	if err := os.Chtimes(file, stamp, stamp); err != nil {
 		t.Fatal(err)
@@ -36,7 +41,7 @@ func hideTaxEdit(t *testing.T, path string) {
 	if err := os.Chtimes(file, stamp, stamp); err != nil {
 		t.Fatal(err)
 	}
-	if got := closeGit(t, path, "show", "HEAD:tax.txt"); got != "19" {
+	if got := closeGit(t, path, "show", "HEAD:"+name); got != "19" {
 		t.Fatalf("committed value = %q", got)
 	}
 	if got := closeGit(t, path, "status", "--porcelain"); got != "" {

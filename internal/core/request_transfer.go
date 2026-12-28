@@ -22,11 +22,19 @@ func commitContentTree(ctx context.Context, checkout, head string) string {
 	if head == "" {
 		return ""
 	}
-	tree, err := reviewGit(ctx, checkout, []string{"GIT_NO_LAZY_FETCH=1"}, "rev-parse", "--verify", head+"^{tree}")
+	env := []string{"GIT_NO_LAZY_FETCH=1"}
+	tree, err := reviewGit(ctx, checkout, env, "rev-parse", "--verify", head+"^{tree}")
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(tree)
+	// The root tree can exist even if a blob it names is absent. Walk
+	// only this snapshot, never the history or a submodule's repository.
+	tree = strings.TrimSpace(tree)
+	verify := reviewGitCommand(ctx, checkout, env, "rev-list", "--objects", "--missing=error", "--quiet", tree, "--")
+	if verify.Run() != nil {
+		return ""
+	}
+	return tree
 }
 
 func (c WorktreeChanges) inspectTransfer(ctx context.Context, revision RequestRevision) TransferEvidence {
