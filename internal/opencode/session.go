@@ -968,7 +968,10 @@ func (s *Session) terminate() error {
 		s.waitForExit()
 	}
 	err := s.groupStopError()
-	if err != nil && s.processes != nil {
+	// Before the first turn there are no turn commands to sweep. The
+	// closed writer still needs ReleaseIfEnded to verify the group and
+	// sandbox. Never overwrite an unconfirmed sweep of an actual turn.
+	if s.processes != nil && (err != nil || s.ownProcesses == nil) {
 		s.evidence.Ended(err)
 	}
 	s.evidence.Close(func() {

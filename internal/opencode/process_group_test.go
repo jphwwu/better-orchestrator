@@ -239,3 +239,39 @@ func TestDeniedGroupStopWhenWorktreeCheckPrecedesClose(t *testing.T) {
 		t.Fatalf("sweep after the group emptied = %v", err)
 	}
 }
+
+func TestDisconnectedWriterBeforeFirstTurnKeepsItsOwnershipCheck(t *testing.T) {
+	dir := t.TempDir()
+	marker, err := sandbox.NewProcessMarker(dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := startProcess(t.Context(), exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit 0"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	s.processes = &marker
+	var confirmed bool
+	s.evidence.ReleaseOnConfirmedEnd(func() error {
+		if !confirmed {
+			return errors.New("marker identity uncertain")
+		}
+		return nil
+	})
+	waitUntilGroupExited(t, s.process.Process.Pid)
+	s.Close()
+	if err := s.EndWorkerProcesses(); err == nil || !strings.Contains(err.Error(), "ownership") {
+		t.Fatalf("first check after Close = %v, want the unresolved ownership", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("lost evidence before ownership was confirmed: %v", err)
+	}
+	confirmed = true
+	if err := s.EndWorkerProcesses(); err != nil {
+		t.Fatalf("retry after confirmation = %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("evidence after confirmation = %v", err)
+	}
+}
