@@ -856,7 +856,7 @@ Otherwise the answer says which of these failed and nothing is removed. Right be
 
 ### Auto-close and corrections
 
-The service archives a finished worker on its own after the wait set in F9 (24 hours by default, or off). It closes a writer only when the checkout is clean and its branch is merged into its recorded base, also by a squash, or when its checkout is gone; [worker archive](reference.md#open-the-tui) lists all conditions. Merged into the base does not mean done: a review can still ask for a correction from the same writer.
+The service archives a finished worker on its own after the wait set in F9 (24 hours by default, or off). A writer needs a clean or missing checkout. Any remaining branch must be merged into its recorded base, including by a [qualifying squash](reference.md#open-the-tui). A commit and its revert on the writer branch alone keep the writer open. After a merge, a review may still call for a correction from the same writer.
 
 **Keep the writers of a run open.** Start a writing worker with `--run LABEL --keep-run-open` (MCP `start_worker` with run_label and keep_run_open). Auto-close then leaves every writer of your conversation with that run label open, also those already running and those started later without the option, until you close them with `close`. One such start per run is enough. Without it, auto-close applies as before.
 

@@ -234,12 +234,22 @@ func uncommitted(change string) bool {
 }
 
 func branchMerged(ctx context.Context, path, base, head string) bool {
-	_, err := gitOutput(ctx, path, "--no-replace-objects", "merge-base", "--is-ancestor", head, base)
-	if err == nil {
+	mergeBase, err := gitOutput(ctx, path, "--no-replace-objects", "merge-base", "--all", head, base)
+	if err != nil || mergeBase == "" || strings.Contains(mergeBase, "\n") {
+		return false
+	}
+	if mergeBase == head {
 		return true
 	}
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+
+	// A writer that reverted its own work would leave any target unchanged.
+	// Only try to detect a squash if the writer changed the shared tree.
+	sharedTree, err := gitOutput(ctx, path, "--no-replace-objects", "rev-parse", "--verify", mergeBase+"^{tree}")
+	if err != nil {
+		return false
+	}
+	headTree, err := gitOutput(ctx, path, "--no-replace-objects", "rev-parse", "--verify", head+"^{tree}")
+	if err != nil || headTree == sharedTree {
 		return false
 	}
 
@@ -248,7 +258,7 @@ func branchMerged(ctx context.Context, path, base, head string) bool {
 	// Never invoke external merge drivers during a background inspection.
 	args := []string{"--no-replace-objects", "-c", "merge.renormalize=false"}
 	keys, err := gitOutput(ctx, path, "config", "--null", "--name-only", "--get-regexp", "^merge\\..*\\.driver$")
-	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+	if err != nil && !exitedWith(err, 1) {
 		return false
 	}
 	for _, key := range splitGitRecords(keys, "\x00") {

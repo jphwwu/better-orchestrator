@@ -178,6 +178,41 @@ func TestUncommittedAndUnmergedWorkSurvivesUntilASquashMerge(t *testing.T) {
 	f.assertClosed(true)
 }
 
+func TestWriterWithALocalRevertStaysOpenUntilItsBranchIsMerged(t *testing.T) {
+	t.Parallel()
+	f := newFinishedFixture(t, writing)
+	writeAndCommit(t, f.tree.Path, "work", "temporary change")
+	f.git(f.tree.Path, "revert", "--no-edit", "HEAD")
+
+	base := gitFixture(t, f.repo, "rev-parse", "HEAD")
+	head := gitFixture(t, f.tree.Path, "rev-parse", "HEAD")
+	if branchMerged(t.Context(), f.tree.CommonDir, base, head) {
+		t.Error("a change and its revert on the writer branch counted as a merge")
+	}
+	f.scan()
+	f.advance(f.wait)
+	f.assertClosed(false)
+
+	// Advancing the base with another writer's work still proves nothing.
+	kept := startKeepRunWriter(f, "conversation", "night", true)
+	f.mergeWriterBranch(kept)
+	f.scan()
+	f.advance(f.wait)
+	f.assertClosed(false)
+
+	f.git(f.repo, "merge", "--no-ff", "-qm", "Merge reverted work", f.tree.Branch)
+	f.scan()
+	f.advance(f.wait - time.Second)
+	f.assertClosed(false)
+	f.advance(time.Second)
+	f.assertClosed(true)
+	f.assertWorkerClosed(kept, false)
+	archived := onlyArchivedConversation(t, f.service.stateDir).Worker
+	if archived.ID != f.WorkerID || archived.ClosedBy != ServiceActor || archived.CloseReason != "Closed automatically: branch merged, idle for 24 hours" {
+		t.Fatalf("unexpected automatic closure: %+v", archived)
+	}
+}
+
 func TestIgnoredFilesDoNotKeepAMergedWorkerOpen(t *testing.T) {
 	t.Parallel()
 	f := newFinishedFixture(t, writing)
