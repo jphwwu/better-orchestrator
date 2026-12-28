@@ -98,7 +98,11 @@ func (s *Service) acceptanceLocked(w Worker, r Request, c RequestChanges) Accept
 	case "mismatch":
 		a.block("checkout differs from HEAD and patches", "Keep the worktree. Compare bytes and executable bits, commit intended changes and rerun checks.")
 	default:
-		a.block("transfer unverified", "Inspect the complete files and modes, then recheck the final commit.")
+		reason := "transfer unverified"
+		if current.TreeError != "" {
+			reason += ": " + current.TreeError
+		}
+		a.block(reason, "Keep the worktree. Compare path names, files and modes with Git, then recheck the final commit.")
 	}
 	if current.Changes != "" || len(tree.Staged.Files)+len(tree.Unstaged.Files)+len(tree.Untracked) != 0 {
 		a.block("uncommitted changes", "Inspect pending files and recheck the final commit.")

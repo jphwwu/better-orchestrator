@@ -20,7 +20,11 @@ func checkRemovalContent(ctx context.Context, tree *Worktree, head string) error
 	}
 	current := checkoutRevision(ctx, tree.Path)
 	if !current.canMatch() || current.Tree == "" || current.Head != head {
-		return errors.New("Cannot verify the worktree against the committed tree" + next)
+		reason := "Cannot verify the worktree against the committed tree"
+		if current.TreeError != "" {
+			reason += ": " + current.TreeError
+		}
+		return errors.New(reason + next)
 	}
 	if current.Changes != "" || current.Tree != committed {
 		return errors.New("Local files or executable modes differ from the committed tree" + next)
