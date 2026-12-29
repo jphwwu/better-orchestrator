@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,27 +39,7 @@ func TestF4QuestionTargetIsVisibleInPTY(t *testing.T) {
 				<-done
 			})
 
-			output := make(chan []byte)
-			go func() {
-				defer close(output)
-				buf := make([]byte, 8192)
-				for {
-					n, err := terminal.Read(buf)
-					if n != 0 {
-						select {
-						case output <- slices.Clone(buf[:n]):
-						case <-t.Context().Done():
-							return
-						}
-					}
-					if err != nil {
-						return
-					}
-				}
-			}()
-
-			display := newProbeDisplay()
-			display.resize(size)
+			display, await := observePTY(t, terminal, size)
 			step := func(input string, matches func(string) bool) {
 				t.Helper()
 				frame := display.frames
@@ -69,34 +48,12 @@ func TestF4QuestionTargetIsVisibleInPTY(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				timer := time.NewTimer(2 * time.Second)
-				defer timer.Stop()
-				for {
-					select {
-					case chunk, ok := <-output:
-						if !ok {
-							t.Fatalf("PTY closed after %q:\n%s", input, display.text())
-						}
-						display.parser.Parse(chunk)
-						if display.replies.Len() != 0 {
-							if _, err := terminal.WriteString(display.replies.String()); err != nil {
-								t.Fatal(err)
-							}
-							display.replies.Reset()
-						}
-						if display.frames > frame {
-							view := display.text()
-							if strings.Contains(view, questionPrivateDraft) {
-								t.Fatal("the terminal displayed a secret answer")
-							}
-							if matches(view) {
-								return
-							}
-						}
-					case <-timer.C:
-						t.Fatalf("PTY did not show the expected screen after %q:\n%s", input, display.text())
+				await(frame, "question dialog", func(view string) bool {
+					if strings.Contains(view, questionPrivateDraft) {
+						t.Fatal("the terminal displayed a secret answer")
 					}
-				}
+					return matches(view)
+				})
 			}
 
 			const title = "Worker question · Tempo"

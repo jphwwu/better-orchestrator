@@ -25,16 +25,9 @@ func (m model) compactListHeight() int {
 	rows := 2 // title and list controls
 	items := m.workerListItems()
 	for i, item := range items {
-		switch item.selection.kind {
-		case sectionRow:
+		rows += item.rowsFor(workerEntryRows, nativeEntryRows)
+		if m.startsConversation(items, i) {
 			rows++
-		case workerRow:
-			rows += workerEntryRows
-		case subagentRow:
-			rows += nativeEntryRows
-			if m.startsConversation(items, i) {
-				rows++
-			}
 		}
 	}
 	return rows

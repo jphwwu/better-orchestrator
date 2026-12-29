@@ -1,10 +1,10 @@
 package tui
 
 type historyAnchor struct {
-	target  lineTarget
-	line    int
-	row     int
-	preview bool
+	target   lineTarget
+	line     int
+	row      int
+	timeline historySectionKey
 }
 
 // Keep the visible item and its relative line when a streamed reply grows
@@ -25,14 +25,23 @@ func (m *model) rememberHistoryPosition(lines historyView, start, index int) {
 	for i := index - 1; i >= 0 && historyAnchorTarget(lines.targets[i]) == target; i-- {
 		line++
 	}
-	m.historyAnchor = historyAnchor{target: target, line: line, row: index - start, preview: lines.targets[index].preview}
+	m.historyAnchor = historyAnchor{target: target, line: line, row: index - start}
+	// The first visible line can be the prompt. Remember the most recent
+	// visible step as well, so a new step cannot turn it into a preview.
+	for i := min(start+height, len(lines.targets)) - 1; i >= start; i-- {
+		entry := lines.targets[i]
+		if entry.section.section == historyTimeline && !entry.preview && entry.group != (toolGroupKey{}) {
+			m.historyAnchor.timeline = entry.section
+			break
+		}
+	}
 }
 
 // A new step can make the default timeline switch to its two latest entries.
 // Keep the full timeline while its earlier entries are being read.
 func (m model) readingTimeline(workerID string) historySectionKey {
-	key := m.historyAnchor.target.section
-	if m.offset > 0 && !m.historyAnchor.preview && key.section == historyTimeline &&
+	key := m.historyAnchor.timeline
+	if m.offset > 0 && key.section == historyTimeline &&
 		key == m.historyKey(workerID, key.request, historyTimeline) {
 		return key
 	}

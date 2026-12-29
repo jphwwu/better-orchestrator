@@ -248,6 +248,17 @@ type workerListEntry struct {
 	selected bool
 }
 
+func (item workerListItem) rowsFor(workerRows, nativeRows int) int {
+	switch item.selection.kind {
+	case sectionRow:
+		return 1
+	case subagentRow:
+		return nativeRows
+	default:
+		return workerRows
+	}
+}
+
 func (m model) workerListEntries(g geometry) []workerListEntry {
 	items := m.workerListItems()
 	selection := m.currentListSelection()
@@ -260,17 +271,6 @@ func (m model) workerListEntries(g geometry) []workerListEntry {
 		workerRows = workerEntryRows
 	}
 
-	itemRows := func(item workerListItem) int {
-		switch item.selection.kind {
-		case sectionRow:
-			return 1
-		case subagentRow:
-			return nativeRows
-		default:
-			return workerRows
-		}
-	}
-
 	headed := func(index, first int) bool {
 		return headingRows > 0 && items[index].selection.kind == subagentRow && (index == first || m.startsConversation(items, index))
 	}
@@ -280,7 +280,7 @@ func (m model) workerListEntries(g geometry) []workerListEntry {
 		rowsFrom := func(first int) int {
 			used := 0
 			for index := first; index <= selected; index++ {
-				used += itemRows(items[index])
+				used += items[index].rowsFor(workerRows, nativeRows)
 				if headed(index, first) {
 					used += headingRows
 				}
@@ -298,7 +298,7 @@ func (m model) workerListEntries(g geometry) []workerListEntry {
 	row := 0
 	for index := first; index < len(items); index++ {
 		item := items[index]
-		rows := itemRows(item)
+		rows := item.rowsFor(workerRows, nativeRows)
 		heading := headed(index, first)
 		if heading {
 			row += headingRows
