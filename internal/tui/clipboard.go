@@ -104,8 +104,12 @@ func (m model) copyText(label, text string) tea.Cmd {
 
 func (m *model) finishCopy(msg copyResultMessage) {
 	switch {
+	case msg.err != nil && msg.label == directPreviewLabel:
+		m.attentionNotice = "Preview copy failed. Type the displayed command by hand."
 	case msg.err != nil:
 		m.attentionNotice = "Copy " + strings.ToLower(msg.label) + ": " + oneLine(msg.err.Error())
+	case msg.viaTerminal && msg.label == directPreviewLabel:
+		m.attentionNotice = "Direct CLI preview sent to the terminal clipboard. If empty, type it by hand."
 	case msg.viaTerminal:
 		m.attentionNotice = msg.label + " sent to the terminal clipboard"
 	default:

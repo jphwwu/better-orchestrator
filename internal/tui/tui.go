@@ -856,6 +856,10 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if key == "ctrl+p" && !msg.Paste && m.setupShown() {
+		preview := m.directPreviewLines()
+		return m, m.copyText(directPreviewLabel, preview[0]+"; "+strings.Join(preview[1:], " "))
+	}
 	if m.inboxShown() {
 		return m.inboxKey(key, msg)
 	}

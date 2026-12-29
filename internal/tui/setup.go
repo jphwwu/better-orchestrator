@@ -8,6 +8,8 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
+const directPreviewLabel = "Direct CLI preview"
+
 func (m model) setupShown() bool {
 	return m.discovered && m.current == "" && m.discoverErr == nil
 }
@@ -16,13 +18,25 @@ func (m model) claudeRegistration() string {
 	return doctor.ClaudeSharedRegistration(m.executable, "user")
 }
 
+func (m model) directPreviewLines() []string {
+	lines := []string{
+		local.BinaryAssignment(m.executable),
+		`"$BO_BIN" start --preview --runtime codex --role writing --repo "$PWD"`,
+	}
+	// The service runs --check in the macOS host sandbox.
+	if m.keys.mac {
+		lines = append(lines, `--check "test -s HELLO.md"`)
+	}
+	return append(lines, `--task "Write HELLO.md and commit it"`)
+}
+
 // setupLines only renders instructions. Copying a command uses its original,
 // unwrapped text. The user runs the commands in another terminal.
 func (m model) setupLines(width int) []string {
 	s := m.theme()
 	lines := []string{
 		s.accent.Render("No running sessions yet"),
-		s.bold.Render("Direct CLI · better-orchestrator start"),
+		s.bold.Render("Direct CLI · better-orchestrator start · " + m.keys.ctrl("P") + " Copy preview"),
 		s.text.Render("Codex works without Claude Code or MCP."),
 		s.text.Render("Sign in: codex login · copilot login"),
 		s.bold.Render("Optional chat · MCP"),
@@ -33,14 +47,19 @@ func (m model) setupLines(width int) []string {
 		s.text.Render("Preview shows settings without a worker or model request."),
 		s.text.Render("Remove --preview to start and use your subscription or API billing."),
 		s.text.Render("Codex can also read files outside this project."),
-		s.bold.Render(clean(local.BinaryAssignment(m.executable))),
-		s.bold.Render(`"$BO_BIN" start --preview --runtime codex --role writing --repo "$PWD" \`),
 	}
-	// The service runs --check in the macOS host sandbox.
-	if m.keys.mac {
-		lines = append(lines, s.bold.Render(`  --check "test -s HELLO.md" \`))
+	preview := m.directPreviewLines()
+	lines = append(lines, s.bold.Render(clean(preview[0])))
+	command := preview[1:]
+	for i, line := range command {
+		if i > 0 {
+			line = "  " + line
+		}
+		if i < len(command)-1 {
+			line += ` \`
+		}
+		lines = append(lines, s.bold.Render(line))
 	}
-	lines = append(lines, s.bold.Render(`  --task "Write HELLO.md and commit it"`))
 	if m.keys.mac {
 		lines = append(lines, s.text.Render("Select the worker, F10: diff and check."))
 	} else {
