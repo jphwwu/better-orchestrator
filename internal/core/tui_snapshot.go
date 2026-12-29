@@ -182,6 +182,7 @@ func tuiRequestSummary(r Request) Request {
 		Status:  r.Status, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 		ResultRead: r.ResultRead, RestartedAs: r.RestartedAs,
 		Cost: r.Cost.clone(), CorrectionRootID: r.CorrectionRootID,
+		WIPCommit: r.WIPCommit,
 	}
 	summary.Commits, summary.WorktreeOutcome = clonePtr(r.Commits), r.WorktreeOutcome
 	if r.Check.blocksReview() {

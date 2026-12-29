@@ -18,8 +18,8 @@ type WorkerSummary struct {
 	CompactOutcome string
 	// OlderUnreadFailures counts unread failures before the latest request.
 	OlderUnreadFailures int
-	// RequestNote records an interruption or an unknown outcome separately
-	// from worker availability and unread results.
+	// RequestNote records a saved WIP, an interruption, or an unknown outcome
+	// separately from worker availability and unread results.
 	RequestNote string
 	// Color is the state's color in the default theme.
 	Color lipgloss.TerminalColor

@@ -144,6 +144,12 @@ func TestPSFiltersRetryHistoryOnModernAndLegacyServices(t *testing.T) {
 }
 
 func TestPSRetryHistoryIgnoresACanceledReadersLateSnapshot(t *testing.T) {
+	t.Run("unread failure", func(t *testing.T) { testPSLateRetrySnapshot(t, false) })
+	t.Run("recorded WIP", func(t *testing.T) { testPSLateRetrySnapshot(t, true) })
+}
+
+func testPSLateRetrySnapshot(t *testing.T, staleWIP bool) {
+	t.Helper()
 	root := psStateDirectory(t)
 	t.Setenv("BETTER_ORCHESTRATOR_REPO", "")
 	data := psSnapshot()
@@ -151,8 +157,15 @@ func TestPSRetryHistoryIgnoresACanceledReadersLateSnapshot(t *testing.T) {
 	worker.RequestIDs, worker.LatestRequestID = []string{"old", "new"}, "new"
 	data.Requests["old"] = core.Request{Status: "failed"}
 	data.Requests["new"] = core.Request{Status: "completed"}
+	if staleWIP {
+		worker.Role, worker.Commit, worker.LatestRequestID = "writing", "auto", "old"
+		data.Requests["old"] = core.Request{Status: "failed", WIPCommit: strings.Repeat("a", 40)}
+	}
 	stale := data.WorkerOverview()
-	data.Requests["old"] = core.Request{Status: "failed", ResultRead: true}
+	old := data.Requests["old"]
+	old.ResultRead = true
+	data.Requests["old"] = old
+	worker.LatestRequestID = "new"
 	fresh := data.WorkerOverview()
 	entered, release, sent := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	freshStarted := make(chan struct{}, 2)
@@ -191,8 +204,9 @@ func TestPSRetryHistoryIgnoresACanceledReadersLateSnapshot(t *testing.T) {
 		go func() { readers <- callPSForTest(t.Context()) }()
 	}
 	for range 2 {
-		if got := awaitPSValue(t, readers); got.err != nil || !strings.Contains(got.output, "◐ completed") || strings.Contains(got.output, "✕1") {
-			t.Errorf("fresh reader saw stale attention: %+v", got)
+		if got := awaitPSValue(t, readers); got.err != nil || !strings.Contains(got.output, "◐ completed") ||
+			strings.Contains(got.output, "✕1") || strings.Contains(got.output, "WIP saved") {
+			t.Errorf("fresh reader saw a stale outcome or stale attention: %+v", got)
 		}
 	}
 	if got := service.sent(); !slices.Equal(got, []string{"GET /ps", "GET /ps", "GET /ps"}) {

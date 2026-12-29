@@ -51,6 +51,7 @@ type overviewRequest struct {
 	CheckStatus     string    `json:"check_status,omitempty"`
 	Commits         *int      `json:"commits,omitempty"`
 	WorktreeOutcome string    `json:"worktree_outcome,omitempty"`
+	WIPCommit       string    `json:"wip_commit,omitempty"`
 }
 
 // WorkerOverview reads one consistent view without materializing full
@@ -193,6 +194,7 @@ func summarizeOverviewRequest(r Request) overviewRequest {
 	row := overviewRequest{
 		WorkerID: r.WorkerID, Status: r.Status, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 		ResultRead: r.ResultRead, Commits: clonePtr(r.Commits), WorktreeOutcome: r.WorktreeOutcome,
+		WIPCommit:       r.WIPCommit,
 		PendingApproval: r.HasPendingApproval(),
 		PendingQuestion: r.HasPendingQuestion(),
 	}
@@ -222,6 +224,7 @@ func (view WorkerOverview) Snapshot() Snapshot {
 			Receipt: Receipt{RequestID: id, WorkerID: row.WorkerID}, Status: row.Status,
 			StartedAt: row.StartedAt, FinishedAt: row.FinishedAt, ResultRead: row.ResultRead,
 			RequestWorktreeOutcome: RequestWorktreeOutcome{Commits: row.Commits, WorktreeOutcome: row.WorktreeOutcome},
+			WIPCommit:              row.WIPCommit,
 		}
 		if row.CheckStatus != "" {
 			r.Check = &CheckRun{Status: row.CheckStatus}
