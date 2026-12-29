@@ -452,7 +452,7 @@ func fitFullRepeat(entries []RunEntry) {
 	for _, entry := range entries {
 		size += runJSONSize(entry)
 	}
-	for _, limit := range []int{1000, 500, 200, 0} {
+	for _, limit := range []int{1000, 500, 200, 100, 0} {
 		if size <= RunBundleBudget {
 			return
 		}
