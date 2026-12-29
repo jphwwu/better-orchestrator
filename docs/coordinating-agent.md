@@ -257,7 +257,7 @@ The guide keeps writers open for follow-ups. Close them explicitly when done.
   A configured reviewer can skip an unchanged turn. If evidence is missing, `review NAME` explicitly
   requests a paid review of that request using its planned reviewer.
 - Optional `joint` selects the exact writer names in combination order. Each needs a check and at
-  least one needs a reviewer. Type `joint` to run the [combined check](#supervise-and-inspect)
+  least one needs a current independent review. Type `joint` to run the [combined check](#check-several-writers-together)
   and request one paid review. Use `wait`, then `joint-status` to recheck the same selection without
   another reviewer start. A follow-up changes the selection's request identity. Individual evidence
   alone never verifies the combined tree. Inspect the evidence and decide manually.
@@ -560,6 +560,8 @@ Provider-supplied thinking appears as collapsible blocks in the user's TUI histo
 ### Check several writers together
 
 In the clean target checkout, select the workers in the order to combine them. Run `better-orchestrator joint-check --repo . WORKER_ID WORKER_ID`. Each writer needs current acceptance evidence against this base. At least one requires an independent review tied to its exact revision. The command runs the recorded checks in the host sandbox on an isolated combination of the selected changes. It records the base, writer revisions, changed files, review coverage, checks and combined tree. A blocker or failed check exits nonzero. The command does not merge into the target, push changes or acknowledge the replies. Individual reviews leave the combined tree unreviewed, even when `checks_passed` is true.
+
+When all writers have current check evidence and none has a current independent review, `blocker` reports the missing review and `next_action` names a writer and its current request. To proceed, explicitly request an independent review of an eligible writer's current request with `review REQUEST_ID --reviewer-runtime RUNTIME`. When a writer has stale evidence or pending changes, follow its reported recovery step first. An unreachable service and incompatible builds have their own recovery instructions. A blocked check leaves review starts and takeover decisions to you.
 
 To request one paid independent review of the combination, choose a unique submission name. Use the same writer order throughout.
 

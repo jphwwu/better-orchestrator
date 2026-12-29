@@ -257,6 +257,9 @@ func (g *guideSession) act(ctx context.Context, line string) error {
 		}
 		report, err := g.client.GuideJointCheck(ctx, g.plan, g.current, action != "joint-status", args)
 		if err != nil {
+			if report.Blocker != "" && report.NextAction != "" {
+				return fmt.Errorf("%w\n%s", err, report.NextAction)
+			}
 			return err
 		}
 		state := "pending"

@@ -878,7 +878,9 @@ separate review, specify a submission ID and runtime. The shared service
 then runs the same check and reviews the combined patch only on success.
 Use the same ID without reviewer options to refresh the checks and read
 the review without another start. Only ready_for_decision supports a manual
-decision. A blocker exits nonzero. No merge, push or acknowledgment occurs.`,
+decision. A blocker exits nonzero. Read blocker and next_action for the
+missing evidence or operational issue. A missing individual review names
+a current writer request to review explicitly. No merge, push or acknowledgment occurs.`,
 		options: `Target
   --repo PATH             Clean source checkout (default: current directory).
 Review
