@@ -87,19 +87,31 @@ func updateService(ctx context.Context, dir, executable string, wait bool, readi
 	if err != nil {
 		return err
 	}
-	if pending != nil {
-		identity, err := resumeServiceUpdate(ctx, dir, *pending, readinessLimit)
-		if err != nil {
-			return err
-		}
-		return reportUpdatedService(dir, identity, out, harnesses)
-	}
-
 	client := clientForDirectory(dir, coordinator)
 	deadline := time.Now().Add(updateWaitLimit)
 	getServicePID := func(ctx context.Context) (int, error) {
 		return updateServicePID(ctx, dir, executable)
 	}
+	if pending != nil {
+		identity, err := resumeServiceUpdate(ctx, dir, *pending, readinessLimit)
+		if err != nil {
+			return err
+		}
+		if err := reportUpdatedService(dir, identity, out, harnesses); err != nil {
+			return err
+		}
+		// Workers can start between the original update and this confirmation.
+		// Keep the confirmation even if the skill check now has to wait.
+		pid, err := waitForIdleService(ctx, client, getServicePID, wait, deadline)
+		if err != nil {
+			return fmt.Errorf("shared service confirmed, skill update deferred: %w", err)
+		}
+		if pid != identity.PID {
+			return fmt.Errorf("shared service changed after confirmation, skill update deferred: %w", errServiceTransition)
+		}
+		return nil
+	}
+
 	if _, err := waitForIdleService(ctx, client, getServicePID, wait, deadline); err != nil {
 		return err
 	}

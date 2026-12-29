@@ -14,9 +14,11 @@ import (
 	"github.com/jphwwu/better-orchestrator/skills"
 )
 
+const skillPath = "skills/use-better-orchestrator/SKILL.md"
+
 // Keep every published SHA-256, including the current file, so a later build
 // can recognize an untouched copy even after several skipped updates.
-var publishedSkills = map[string]bool{
+var publishedSkillHashes = map[string]bool{
 	"43bdfe1dbfaeb681c1706e5bf29650d0aebd17001e2b0baff558176866f517d8": true,
 	"38f8f62809beb473b9f42239212efb0922527f151ec4eff52db6ca8977cdbe42": true,
 	"f707bdd77394b765d371c65fdf3c03bada90b2223666a57cb81af6a3ea2b4a4e": true,
@@ -37,7 +39,7 @@ func syncSkill(out io.Writer) error {
 	seen := map[string]bool{}
 	var failures []error
 	for _, root := range []string{filepath.Join(home, ".agents"), codex, claude} {
-		path, err := filepath.Abs(filepath.Join(root, "skills", "use-better-orchestrator", "SKILL.md"))
+		path, err := filepath.Abs(filepath.Join(root, skillPath))
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -115,32 +117,50 @@ func syncSkillFile(path string) (string, error) {
 	if bytes.Equal(current, skills.Markdown) {
 		return "Skill already current.", nil
 	}
-	if !publishedSkills[fmt.Sprintf("%x", sha256.Sum256(current))] {
+	if !publishedSkillHashes[fmt.Sprintf("%x", sha256.Sum256(current))] {
 		return custom, nil
 	}
-	if err := replaceSkill(path, info, current); err != nil {
+	if err := replaceSkill(path, info, current, exchangeSkillFiles); err != nil {
 		return "", err
 	}
 	return "Updated skill from the installed build.", nil
 }
 
-func replaceSkill(path string, original os.FileInfo, current []byte) error {
+func replaceSkill(path string, original os.FileInfo, current []byte, exchange func(string, string) error) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".skill-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	staged := file.Name()
 	_, writeErr := file.Write(skills.Markdown)
 	if err := errors.Join(writeErr, file.Chmod(original.Mode().Perm()), file.Close()); err != nil {
+		os.Remove(staged)
 		return err
 	}
 
-	// A user may have edited or replaced the file while we staged the update.
+	// Check before the exchange to leave an earlier edit in place. The exchange
+	// keeps the exact file we displaced, including a save between this check and
+	// the system call. Never exchange back over a possible second save.
+	if err := checkSkillCopy(path, original, current); err != nil {
+		os.Remove(staged)
+		return err
+	}
+	if err := exchange(staged, path); err != nil {
+		os.Remove(staged)
+		return fmt.Errorf("exchange skill files atomically: %w", err)
+	}
+	if err := checkSkillCopy(staged, original, current); err != nil {
+		return fmt.Errorf("previous skill preserved at %s: %w", staged, err)
+	}
+	return os.Remove(staged)
+}
+
+func checkSkillCopy(path string, original os.FileInfo, current []byte) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(info, original) || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+	if !os.SameFile(info, original) || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Mode() != original.Mode() {
 		return errors.New("skill file changed during update")
 	}
 	data, err := os.ReadFile(path)
@@ -150,5 +170,5 @@ func replaceSkill(path string, original os.FileInfo, current []byte) error {
 	if !bytes.Equal(data, current) {
 		return errors.New("skill content changed during update")
 	}
-	return os.Rename(file.Name(), path)
+	return nil
 }

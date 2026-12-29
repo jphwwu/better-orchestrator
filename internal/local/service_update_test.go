@@ -120,12 +120,21 @@ func TestGoUpdateReadinessWaitsPastTenSeconds(t *testing.T) {
 }
 
 func TestGoUpdateResumesPendingReadiness(t *testing.T) {
+	testGoUpdateResumesPendingReadiness(t, false)
+}
+
+func TestGoUpdateConfirmsPendingServiceButDefersSkillForBusyWorkers(t *testing.T) {
+	testGoUpdateResumesPendingReadiness(t, true)
+}
+
+func testGoUpdateResumesPendingReadiness(t *testing.T, busy bool) {
+	t.Helper()
 	dir := shortUpdateState(t)
 	executable := filepath.Join(dir, "installed")
 	candidate := filepath.Join(dir, "candidate")
 	writeUpdateFixture(t, executable, "old")
 	// The installed fixture must answer the post-confirmation skill check.
-	writeUpdateFixture(t, candidate, "#!/bin/sh\n[ \"$*\" = \"update --sync-skill\" ]\n")
+	writeUpdateFixture(t, candidate, "#!/bin/sh\n[ \"$*\" = \"update --sync-skill\" ] && echo skill-checked\n")
 	build := buildinfo.Build{Version: "v2"}
 	_, err := activateInstalledBuild(dir, candidate, goServiceUpdate{Executable: executable, Build: build}, func() (ServiceIdentity, error) {
 		return ServiceIdentity{}, context.DeadlineExceeded
@@ -149,6 +158,14 @@ func TestGoUpdateResumesPendingReadiness(t *testing.T) {
 	}
 	received, ready := make(chan struct{}, 1), make(chan struct{})
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/workers" && r.URL.Query().Get("all") == "true" {
+			var workers core.WorkerList
+			if busy {
+				workers.Workers = []core.Worker{{ID: "new-worker", Status: "working"}}
+			}
+			writeJSON(w, http.StatusOK, workers)
+			return
+		}
 		if r.Method != http.MethodGet || r.URL.Path != "/service" {
 			t.Errorf("unexpected readiness action %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
@@ -191,9 +208,16 @@ func TestGoUpdateResumesPendingReadiness(t *testing.T) {
 	}
 	close(ready)
 	var output strings.Builder
-	if err := updateGoInstallation(t.Context(), dir, executable, false, 10*time.Second, &output, nil); err != nil ||
-		!strings.Contains(output.String(), fmt.Sprintf("pid %d", os.Getpid())) {
+	err = updateGoInstallation(t.Context(), dir, executable, false, 10*time.Second, &output, nil)
+	if !strings.Contains(output.String(), fmt.Sprintf("pid %d", os.Getpid())) {
 		t.Fatalf("repeat update = %v, output %q", err, output.String())
+	}
+	if busy {
+		if !errors.Is(err, ErrUpdateBusy) || !strings.Contains(err.Error(), "new-worker") || strings.Contains(output.String(), "skill-checked") {
+			t.Fatalf("busy repeat = %v, output %q", err, output.String())
+		}
+	} else if err != nil || !strings.Contains(output.String(), "skill-checked") {
+		t.Fatalf("idle repeat = %v, output %q", err, output.String())
 	}
 	if data, err := os.ReadFile(executable + ".previous"); err != nil || string(data) != "old" {
 		t.Fatalf("backup after repeat update = %q, %v", data, err)

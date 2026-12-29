@@ -14,14 +14,14 @@ import (
 
 func TestPublishedSkillHashesIncludeTheBundledVersion(t *testing.T) {
 	hash := fmt.Sprintf("%x", sha256.Sum256(skills.Markdown))
-	if !publishedSkills[hash] {
-		t.Fatalf("add the new public skill's SHA-256 to publishedSkills in update_skill.go: %s", hash)
+	if !publishedSkillHashes[hash] {
+		t.Fatalf("add the new public skill's SHA-256 to publishedSkillHashes in update_skill.go: %s", hash)
 	}
 }
 
 func skillFixture(t *testing.T, root string) string {
 	t.Helper()
-	path := filepath.Join(root, "skills", "use-better-orchestrator", "SKILL.md")
+	path := filepath.Join(root, skillPath)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestUpdateSkillKeepsConcurrentEdits(t *testing.T) {
 	if err := os.WriteFile(path, []byte("edited"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceSkill(path, info, original); err == nil {
+	if err := replaceSkill(path, info, original, exchangeSkillFiles); err == nil {
 		t.Fatal("updated a file edited after the first read")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "edited" {
@@ -161,5 +161,42 @@ func TestUpdateSkillKeepsConcurrentEdits(t *testing.T) {
 	}
 	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 {
 		t.Fatalf("temporary files after failure: %v, %v", files, err)
+	}
+}
+
+func TestUpdateSkillPreservesAnEditorSaveAtExchange(t *testing.T) {
+	path := skillFixture(t, t.TempDir())
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backup string
+	err = replaceSkill(path, info, original, func(staged, target string) error {
+		backup = staged
+		// An editor saves by renaming a new file over the original after the
+		// last check. A second save must survive the conflict report too.
+		edit := filepath.Join(filepath.Dir(target), "editor-save")
+		if err := os.WriteFile(edit, []byte("first edit"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(edit, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := exchangeSkillFiles(staged, target); err != nil {
+			return err
+		}
+		return os.WriteFile(target, []byte("second edit"), 0600)
+	})
+	if err == nil || backup == "" || !strings.Contains(err.Error(), backup) {
+		t.Fatalf("exchange reported %v, want the backup path %q", err, backup)
+	}
+	for name, want := range map[string]string{backup: "first edit", path: "second edit"} {
+		if data, err := os.ReadFile(name); err != nil || string(data) != want {
+			t.Fatalf("%s = %q, %v, want %q", name, data, err, want)
+		}
 	}
 }
