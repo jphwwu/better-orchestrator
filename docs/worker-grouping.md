@@ -2,6 +2,8 @@
 
 Press **F2** in the worker list to cycle through conversation, run, state, and flat views. The TUI saves the choice for the next launch. An existing flat-list preference opens in flat mode.
 
+The [compact view](reference.md#compact-view) uses the same grouping and folds as chat.
+
 | View | What the worker list shows |
 | --- | --- |
 | By conversation | One section per owning conversation. Its heading uses the supplied label, for example `Codex · better-orchestrator · abcdef12`. Distinct owners stay separate even if their labels match. Workers without an owner appear under **No conversation** at the end. In the tab of a private session, which belongs to one conversation, this view shows no section headers: the workers are listed like the flat view, in the order the section would have had, on the main screen and in the Inbox. The shared tab keeps its headers. |

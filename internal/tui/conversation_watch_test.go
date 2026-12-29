@@ -53,3 +53,23 @@ func TestUpdateKeepsTheWatchAcrossUnrelatedMessages(t *testing.T) {
 	}
 	m.Update(tea.BlurMsg{})
 }
+
+func TestCompactStopsReportingAVisibleConversationInOnlyItsWindow(t *testing.T) {
+	makeWindow := func() model {
+		m := testModel(120, 32)
+		m.ctx = t.Context()
+		m.client = local.UserClientFor(m.sessions[0].info)
+		m.conversation = &conversationWatch{}
+		next, _ := m.Update(tea.FocusMsg{})
+		return next.(model)
+	}
+	first, second := makeWindow(), makeWindow()
+	first, _ = keyOf(first, compactKey())
+	if first.conversation.workerID != "" || second.conversation.workerID != "w1" || second.compactShown() {
+		t.Fatal("opening the compact list did not release only its own conversation watch")
+	}
+	first, cmd := keyOf(first, compactKey())
+	if first.conversation.workerID != "w1" || cmd == nil {
+		t.Fatal("returning to chat did not resume watching the same worker")
+	}
+}

@@ -141,6 +141,9 @@ type model struct {
 	// help is the open key help, which replaces the main screen's body.
 	help *keyHelp
 
+	// compact is the layout of the main screen in this terminal.
+	compact bool
+
 	// inboxOpen shows the Inbox instead of the main screen.
 	// inboxNeedsReading limits its table to the workers that need reading.
 	inboxOpen         bool
@@ -752,7 +755,7 @@ var mainKeyActions = map[string]string{
 	"left": "section-fold", "right": "section-unfold",
 	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
 	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+w": "copy-reply",
-	"alt+d": "dismiss-finding", "alt+h": "help",
+	"alt+d": "dismiss-finding", "alt+h": "help", "alt+v": "toggle-compact",
 	// ctrl+q is handled first in key(), in every view; the entry is here so
 	// that the help lists it and its click runs the action.
 	"ctrl+q": "mouse",
@@ -888,13 +891,19 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.inboxKey(key, msg)
 	}
 
-	if key == "esc" && m.detail != nil {
+	if key == "esc" && m.detail != nil && !m.compactShown() {
 		m.detail = nil
 		return m, nil
 	}
 
 	if key == "?" && m.helpMayOpen(msg) {
 		return m.trigger("help")
+	}
+	if m.compactShown() {
+		if !msg.Paste {
+			return m.trigger(mainKeyActions[key])
+		}
+		return m, nil
 	}
 	// Ctrl+U, which terminals send for Command+Backspace, deletes the start
 	// of a message being typed; otherwise, and while the worker details are
@@ -992,6 +1001,27 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	}
 	if m.cleanup != nil {
 		return m.updateCleanup(action)
+	}
+	if action == "toggle-compact" {
+		if !m.inboxOpen && m.changes == nil && m.question == nil && m.review == nil && !m.setupShown() {
+			m.compact = !m.compact
+		}
+		return m, nil
+	}
+	if m.compactShown() {
+		switch action {
+		case "send", "send-now", "interrupt-send", "group-prev", "group-next", "toggle-group", "toggle-raw":
+			return m, nil
+		case "fold":
+			action = "fold-section"
+		case "pgup", "pgdown":
+			step := max(1, (m.geometry().workers.h-2)/workerEntryRows)
+			if action == "pgup" {
+				step = -step
+			}
+			m.moveListSelection(step)
+			return m, nil
+		}
 	}
 	if action == "worker-layout" {
 		cmd := m.toggleWorkerLayout()
@@ -1099,7 +1129,14 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		cmd := m.openWorktreeChanges()
 		return m, cmd
 	case "details":
-		m.toggleDetail()
+		if m.compactShown() {
+			m.compact = false
+			if !m.detailOpen() {
+				m.toggleDetail()
+			}
+		} else {
+			m.toggleDetail()
+		}
 	case "close-changes":
 		m.changes = nil
 	case "test-source":
@@ -1247,14 +1284,13 @@ func (m model) renderFrame() string {
 		body = s.box("Better Orchestrator", lines, g.body.w, g.body.h, true)
 	case m.inboxShown():
 		body = append(m.inboxTop(g.body.w, g.body.h).lines, m.historyFrame(g.history)...)
-	default:
-		workers := s.box(m.workersTitle(boxTitleRoom(g.workers.w)), m.workerList(g.workers.w-4, g), g.workers.w, g.workers.h, false)
-		if len(m.data.Workers) > 0 && len(workers) > 0 {
-			width := g.workers.w - 4
-			controls := s.renderBar(m.workerListControls(width), width, "")
-			workers[len(workers)-1] = s.border.Render("╰─") + controls + s.border.Render("─╯")
+	case g.compact:
+		body = m.workerListFrame(g)
+		if g.preview.h > 0 {
+			body = append(body, m.compactTaskPreview(g.preview)...)
 		}
-
+	default:
+		workers := m.workerListFrame(g)
 		var history []string
 		if m.changes != nil {
 			history = s.box("Worktree changes · "+m.data.Workers[m.selected].DisplayName(), m.visibleWorktreeChanges(g.history), g.history.w, g.history.h, true)
@@ -1280,6 +1316,22 @@ func (m model) renderFrame() string {
 		lines[index] = s.paintBase(ansi.Truncate(line, width, ""), width)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m model) workerListFrame(g geometry) []string {
+	s := m.theme()
+	w, h := g.workers.w, g.workers.h
+	prefix := ""
+	if g.compact {
+		prefix = "Compact · "
+	}
+	title := prefix + m.workersTitle(boxTitleRoom(w)-lipgloss.Width(prefix))
+	workers := s.box(title, m.workerList(w-4, g), w, h, g.compact)
+	if len(m.data.Workers) > 0 && len(workers) > 0 {
+		controls := s.renderBar(m.workerListControls(w-4), w-4, "")
+		workers[len(workers)-1] = s.border.Render("╰─") + controls + s.border.Render("─╯")
+	}
+	return workers
 }
 
 func executable() string {

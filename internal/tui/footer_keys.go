@@ -34,11 +34,9 @@ func (m model) prefsButton() button {
 
 // secondRowActions are the actions of the fixed second row, so that the first
 // row never shows the same key twice.
-var secondRowActions = []string{"close-worker", "worker-layout", "attention", "inbox", "fold-section", "help"}
+var secondRowActions = []string{"close-worker", "worker-layout", "attention", "inbox", "fold-section", "help", "toggle-compact"}
 
-// mainKeys is the fixed second row of the main screen's and the Inbox's
-// footer, always in this order; F1 is left out on a Claude subagent. Every
-// other key still works; the key help lists them.
+// mainKeys is the fixed second row of the main screen and the Inbox.
 func (m model) mainKeys() []button {
 	closeLabel := "close"
 	if !m.hasSelectedWorker() {
@@ -61,6 +59,9 @@ func (m model) mainKeys() []button {
 		{key: m.keys.ctrl("G"), label: "fold", action: "fold-section"},
 		{key: "?", label: "all keys", action: "help"},
 	}
+	if !m.inboxShown() && !m.setupShown() {
+		keys = append(keys, m.compactButton())
+	}
 	// Only Claude Code controls its subagents, so F1 does nothing on one.
 	if _, selected := m.selectedClaudeSubagent(); selected {
 		return keys[1:]
@@ -70,8 +71,8 @@ func (m model) mainKeys() []button {
 }
 
 // mainKeysPlaced lays out the second row. It uses the widest form that fits:
-// padded labels, then tight labels, then the keys alone. It never wraps; a key
-// that does not fit at an extreme width is left out.
+// padded labels, then tight labels, then only the layout switch keeps its
+// label. It never wraps; a key that does not fit at an extreme width is left out.
 func (m model) mainKeysPlaced() []placed {
 	s := m.theme()
 	buttons := m.mainKeys()
@@ -85,7 +86,9 @@ func (m model) mainKeysPlaced() []placed {
 	}
 
 	for index := range buttons {
-		buttons[index].label = ""
+		if buttons[index].action != "toggle-compact" {
+			buttons[index].label = ""
+		}
 	}
 
 	return s.place(buttons, m.width, false)
@@ -140,7 +143,10 @@ func (m model) footerCandidates() []button {
 	}
 
 	worker := m.data.Workers[m.selected]
-	buttons := m.draftDeliveryButtons()
+	var buttons []button
+	if !m.compactShown() {
+		buttons = m.draftDeliveryButtons()
+	}
 
 	_, approvalWaiting := m.selectedApproval()
 	_, questionWaiting := m.selectedQuestion()

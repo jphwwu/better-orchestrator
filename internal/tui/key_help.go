@@ -104,6 +104,7 @@ func helpGroups() []helpGroup {
 			bound("The same", "alt+enter"),
 		}},
 		{"Sessions and the app", []helpEntry{
+			bound("Switch the main screen between compact and chat", "alt+v"),
 			bound("Inbox: what needs you first, workers as a table", "ctrl+l"),
 			bound("Next or previous session", "tab", "shift+tab"),
 			bound("Archived workers", "ctrl+y", "f11"),
@@ -175,6 +176,7 @@ func (m model) helpGroupsShown() []helpGroup {
 	// A dialog or the worktree changes under the help read the keys first.
 	covered := m.question != nil || m.review != nil || m.decisionInspecting() || m.changes != nil
 	inbox := m.inboxShown() && !covered
+	compact := m.compactShown() && !covered
 	enter, now, interrupt := m.helpSendStates(covered)
 	states := map[string]string{"send": enter, "send-now": now, "interrupt-send": interrupt}
 
@@ -193,8 +195,17 @@ func (m model) helpGroupsShown() []helpGroup {
 			}
 			if state, ok := states[entry.action]; ok {
 				entry.label += "\nNow: " + state
-				if covered || m.demo != nil {
+				if compact || covered || m.demo != nil {
 					entry.action = ""
+				}
+			}
+			if compact {
+				switch entry.action {
+				case "group-prev", "group-next", "toggle-group", "toggle-raw":
+					entry.label = "In chat: " + entry.label
+					entry.action = ""
+				case "pgup", "pgdown":
+					entry.label = "Page through the worker list"
 				}
 			}
 		}
@@ -236,6 +247,8 @@ func (m model) helpSendStates(covered bool) (enter, now, interrupt string) {
 		return all("locked, demo mode")
 	case covered:
 		return all("locked, close this view")
+	case m.compactShown():
+		return all("locked, open chat with " + m.keys.alt("V"))
 	case !m.hasSelectedWorker():
 		return all("no worker selected")
 	case m.decisionExpired != "":
@@ -277,7 +290,7 @@ func (m model) helpMayOpen(msg tea.KeyMsg) bool {
 	if msg.Paste || m.changes != nil || m.cleanup != nil || m.question != nil || m.review != nil {
 		return false
 	}
-	if !m.hasSelectedWorker() {
+	if m.compactShown() || !m.hasSelectedWorker() {
 		return true
 	}
 

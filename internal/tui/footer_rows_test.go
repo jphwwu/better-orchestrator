@@ -21,7 +21,7 @@ func secondRowOf(m model) []string {
 func TestSecondFooterRowHoldsTheMainKeysInOrder(t *testing.T) {
 	for _, width := range []int{50, 80, 150} {
 		m := testModel(width, 24)
-		if got := strings.Join(secondRowOf(m), ","); got != strings.Join(mainKeyOrder, ",") {
+		if got := strings.Join(secondRowOf(m), ","); got != strings.Join(mainKeyOrder, ",")+",toggle-compact" {
 			t.Errorf("%d columns: second row actions = %s", width, got)
 		}
 		if rows := len(m.footerRows()); rows != 2 || m.footerHeight() != 2 {
@@ -34,7 +34,7 @@ func TestSecondFooterRowHoldsTheMainKeysInOrder(t *testing.T) {
 		}
 		second := strings.TrimSpace(lines[m.height-1])
 		last := -1
-		for _, key := range []string{"F1", "F2", "F3", "Ctrl+L", "Ctrl+G", "?"} {
+		for _, key := range []string{"F1", "F2", "F3", "Ctrl+L", "Ctrl+G", "?", "Alt+V"} {
 			at := strings.Index(second, key)
 			if at <= last {
 				t.Errorf("%d columns: %q is out of order in %q", width, key, second)
@@ -44,8 +44,8 @@ func TestSecondFooterRowHoldsTheMainKeysInOrder(t *testing.T) {
 	}
 }
 
-func TestSecondFooterRowHasLabelsAt80AndMoreAndNoneAt50(t *testing.T) {
-	labels := []string{"F1 close", "F2 view", "F3 attention", "Ctrl+L Inbox", "Ctrl+G fold", "? all keys"}
+func TestSecondFooterRowKeepsTheLayoutLabelAt50Columns(t *testing.T) {
+	labels := []string{"F1 close", "F2 view", "F3 attention", "Ctrl+L Inbox", "Ctrl+G fold", "? all keys", "Alt+V compact"}
 	for _, width := range []int{80, 150} {
 		row := strings.TrimSpace(screen(testModel(width, 24))[23])
 		for _, want := range labels {
@@ -62,8 +62,11 @@ func TestSecondFooterRowHasLabelsAt80AndMoreAndNoneAt50(t *testing.T) {
 			t.Errorf("50 columns: second row %q still shows %q", row, label)
 		}
 	}
-	if got := len(secondRowOf(m)); got != len(mainKeyOrder) {
-		t.Errorf("50 columns: second row shows %d keys, want %d", got, len(mainKeyOrder))
+	if got, want := len(secondRowOf(m)), len(mainKeyOrder)+1; got != want {
+		t.Errorf("50 columns: second row shows %d keys, want %d", got, want)
+	}
+	if !strings.Contains(row, "Alt+V compact") {
+		t.Errorf("50 columns: second row %q lacks the compact switch", row)
 	}
 }
 
@@ -83,7 +86,7 @@ func TestSecondFooterRowNeverWraps(t *testing.T) {
 
 func TestSecondFooterRowFollowsTheNotationOfTheSystem(t *testing.T) {
 	mac := platformModel(120, 24, "darwin")
-	if row := screen(mac)[23]; !strings.Contains(row, "⌃L Inbox") || !strings.Contains(row, "⌃G fold") {
+	if row := screen(mac)[23]; !strings.Contains(row, "⌃L Inbox") || !strings.Contains(row, "⌃G fold") || !strings.Contains(row, "⌥V compact") {
 		t.Errorf("Mac second row %q", row)
 	}
 	linux := platformModel(120, 24, "linux")

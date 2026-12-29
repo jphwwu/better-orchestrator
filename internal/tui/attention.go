@@ -184,6 +184,9 @@ func (m *model) jumpToAttention() tea.Cmd {
 	case questionAttention:
 		m.openQuestion(next.requestID, next.id)
 	case failureAttention, replyAttention:
+		if m.compactShown() {
+			m.compact = false
+		}
 		return m.openResult(next.requestID)
 	}
 
