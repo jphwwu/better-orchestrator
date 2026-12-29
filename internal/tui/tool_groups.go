@@ -280,14 +280,22 @@ func (m model) groupLines(key toolGroupKey, request core.Request, group core.Too
 	}
 
 	expanded := m.expandedGroups[key]
+	var diagnostic core.StepFailure
+	if expanded {
+		diagnostic, _ = request.StepDiagnostic(group)
+	}
+	call := group.Call
+	if diagnostic.TestStart != "" {
+		call = diagnostic.Command
+	}
 	toggle := "▸"
 	if expanded {
 		toggle = "▾"
 	}
 
 	label := toggle + " " + group.Kind
-	if group.Call != "" {
-		label += " " + oneLine(group.Call)
+	if call != "" {
+		label += " " + oneLine(call)
 	}
 	statusName := outcomeStatus(group)
 	status := lipgloss.NewStyle().Foreground(s.statusColor(statusName)).Render(statusGlyph(statusName) + " " + clean(outcomeLabel(group)))
@@ -306,18 +314,20 @@ func (m model) groupLines(key toolGroupKey, request core.Request, group core.Too
 			lines = append(lines, guide+style.Render(part))
 		}
 	}
-	if group.Call != "" {
-		add("Call "+clean(group.Call), s.bold)
+	if call != "" {
+		add("Call "+clean(call), s.bold)
 	}
 
 	outputLoading := m.archive == nil && m.liveView != nil && !m.liveView.HasOutput(group.TUIKey(key.requestID))
 	if outputLoading {
 		add("Loading output…", s.muted)
-	} else if group.Output == "" {
-		add("No output", s.muted)
-	} else {
-		add("Output", s.bold)
-		add(strings.TrimSuffix(clean(group.Output), "\n"), s.code)
+	} else if diagnostic.TestStart == "" {
+		if group.Output == "" {
+			add("No output", s.muted)
+		} else {
+			add("Output", s.bold)
+			add(strings.TrimSuffix(clean(group.Output), "\n"), s.code)
+		}
 	}
 
 	result := "Result " + clean(outcomeLabel(group))
@@ -329,14 +339,13 @@ func (m model) groupLines(key toolGroupKey, request core.Request, group core.Too
 	}
 	add(result, lipgloss.NewStyle().Foreground(s.statusColor(statusName)))
 	if !outputLoading {
-		diagnostic, _ := request.StepDiagnostic(group)
 		if diagnostic.SandboxEvidence != "" {
 			evidence := diagnostic.SandboxEvidence.Label()
 			if group.Kind == "exec" && diagnostic.ExitCode == nil {
 				evidence += " · exit code unknown"
 			}
 			add(evidence, s.bold)
-			if diagnostic.Reason != group.OutcomeReason && !strings.Contains(group.Output, diagnostic.Reason) {
+			if diagnostic.TestStart != "" || diagnostic.Reason != group.OutcomeReason && !strings.Contains(group.Output, diagnostic.Reason) {
 				add(clean(diagnostic.Reason), s.text)
 			}
 			add(diagnostic.NextCheck, s.muted)

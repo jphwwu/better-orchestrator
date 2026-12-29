@@ -115,8 +115,19 @@ func diagnosisTimeline(status RequestStatus) []DiagnosisEvent {
 	}
 
 	add(request.StartedAt, "request", "request "+itoa(request.Sequence)+" from the "+string(request.Sender)+" started")
+	hasTestStartDiagnostic := false
 	for _, group := range request.ToolGroups {
+		if diagnostic, _ := request.StepDiagnostic(group); diagnostic.TestStart != "" {
+			hasTestStartDiagnostic = true
+			group.Call = diagnostic.Command
+			add(group.StartedAt, "step", stepText(group))
+			add(group.StartedAt, "test_start", diagnostic.Reason+" "+diagnostic.NextCheck)
+			continue
+		}
 		add(group.StartedAt, "step", stepText(group))
+	}
+	if hasTestStartDiagnostic && request.Check != nil {
+		add(request.FinishedAt, "writer_check", "Writer check "+request.Check.Status)
 	}
 	for _, approval := range request.Approvals {
 		add(approval.RequestedAt, "approval", approval.Kind+" approval "+approval.State)

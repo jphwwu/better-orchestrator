@@ -201,6 +201,11 @@ func (r Request) LatestTest() *TestEvidence {
 				test.ExitCode = g.ExitCode
 				test.Result = "passed"
 			} else if *g.ExitCode != 0 {
+				_, evidence := failureOutput(g.Output)
+				if *g.ExitCode == 125 || evidence == SandboxReported {
+					test.Revision = RequestRevision{}
+					return test
+				}
 				test.ExitCode = g.ExitCode
 				test.Result = "failed"
 			}

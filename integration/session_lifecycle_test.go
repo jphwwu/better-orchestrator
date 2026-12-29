@@ -503,6 +503,16 @@ func serveSessionFixture() error {
 				if err := sandboxEvidenceFixture(dec, enc, turnID); err != nil {
 					return err
 				}
+			case blockedTestStartTask, failedTestStartTask:
+				cwd, err := os.Getwd()
+				if err != nil {
+					return err
+				}
+				if err := queuedTestStartFixture(task, cwd, func(method string, params map[string]any) error {
+					return emit(method, packet(params))
+				}); err != nil {
+					return err
+				}
 			case sandboxEvidenceDisconnectTask:
 				return emit("item/started", packet{"item": packet{
 					"id": "unfinished-search", "type": "commandExecution", "command": "rg needle .", "status": "inProgress",

@@ -73,46 +73,66 @@ func testProgramWords(fields []string) []string {
 }
 
 func testInvocation(fields []string) bool {
+	return testCheckName(fields) != ""
+}
+
+// testCheckName returns an allowlisted label without paths or arguments.
+func testCheckName(fields []string) string {
 	if len(fields) == 0 {
-		return false
+		return ""
 	}
 
 	program := filepath.Base(fields[0])
 	arguments := fields[1:]
 	if (program == "python" || program == "python3") && len(arguments) >= 2 && arguments[0] == "-m" {
 		module := arguments[1]
-		return (module == "pytest" || module == "unittest") && runsTests(module, arguments[2:])
+		if (module == "pytest" || module == "unittest") && runsTests(module, arguments[2:]) {
+			return program + " -m " + module
+		}
+		return ""
 	}
 
 	if !runsTests(program, arguments) {
-		return false
+		return ""
 	}
 
 	switch program {
 	case "pytest", "py.test", "jest", "ctest":
-		return true
+		return program
 	case "vitest":
-		return len(arguments) == 0 || !slices.Contains([]string{"list", "bench", "init"}, arguments[0])
+		if len(arguments) == 0 || !slices.Contains([]string{"list", "bench", "init"}, arguments[0]) {
+			return program
+		}
 	}
 
 	if len(arguments) == 0 {
-		return false
+		return ""
 	}
 
 	action := arguments[0]
 	switch program {
 	case "go", "cargo", "dotnet", "make", "gradle", "gradlew", "mvn", "mvnw", "bun":
-		return action == "test"
+		if action == "test" {
+			return program + " test"
+		}
 	case "swift":
-		return action == "test" && (len(arguments) == 1 || arguments[1] != "list")
+		if action == "test" && (len(arguments) == 1 || arguments[1] != "list") {
+			return "swift test"
+		}
 	case "npm", "pnpm", "yarn":
-		return action == "test" || action == "run" && len(arguments) > 1 && arguments[1] == "test"
+		if action == "test" {
+			return program + " test"
+		}
+		if action == "run" && len(arguments) > 1 && arguments[1] == "test" {
+			return program + " run test"
+		}
 	case "xcodebuild":
 		action := arguments[len(arguments)-1]
-		return action == "test" || action == "test-without-building"
-	default:
-		return false
+		if action == "test" || action == "test-without-building" {
+			return program + " " + action
+		}
 	}
+	return ""
 }
 
 // A checkout snapshot cannot establish the provenance of a prebuilt test.
