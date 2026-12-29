@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
@@ -22,12 +23,26 @@ func TestRequiredCasesRejectFlatExpressDespitePassingWriterTest(t *testing.T) {
 		{"v1", "sh price express", "6001", "250"},
 	}
 	input := StartInput{Repository: initStartupTestRepository(t), CheckCommands: []string{"sh writer-test"}, RequiredCases: prices, SubmissionID: "price-start"}
-	f := startCheckFixture(t, t.TempDir(), input, nil, func(s *Service) { s.checkRunner = runJointFixtureCommand })
+	checkProgress := make(chan string)
+	f := startCheckFixture(t, t.TempDir(), input, nil, func(s *Service) {
+		s.checkRunner = func(ctx context.Context, host sandbox.HostCommand) (sandbox.CommandRun, error) {
+			out, err := runJointFixtureCommand(ctx, host)
+			select {
+			case checkProgress <- host.Command:
+			case <-ctx.Done():
+			}
+			return out, err
+		}
+	})
+	waitForCheck := func(task, id string) RequestStatus {
+		t.Helper()
+		return waitForRequiredCaseProgress(t, f, task, id, checkProgress)
+	}
 	prices[1].Expected = "250"
 	commitTestFile(t, f.checkout, "writer-test", "test \"$(sh price express 6001)\" = 250\n", "Check large orders")
 	commitTestFile(t, f.checkout, "price", `if [ "$1" = express ]; then echo 250; elif [ "$2" -lt 6000 ]; then echo 450; else echo 0; fi`, "Flat express")
 	f.writer.reply <- "All tests passed"
-	first := f.wait(f.receipt.RequestID)
+	first := waitForCheck("Flat express", f.receipt.RequestID)
 	if first.Status != completed || first.Check == nil || len(first.Check.Commands) == 0 || first.Check.Commands[0].Failed() {
 		t.Fatalf("writer test: %+v", first)
 	}
@@ -57,7 +72,7 @@ func TestRequiredCasesRejectFlatExpressDespitePassingWriterTest(t *testing.T) {
 		step.Status, step.ExitCode = completed, &out.ExitCode
 		req.ObserveTool(step)
 		f.writer.reply <- "Tests passed"
-		f.wait(next.RequestID)
+		waitForCheck(task, next.RequestID)
 		got := inspectChanges(t, f.Service, next.RequestID, false)
 		if got.Test == nil || got.Test.Result != "passed" || got.Test.Match != "verified" {
 			t.Fatalf("writer test evidence: %+v", got.Test)
@@ -69,13 +84,39 @@ func TestRequiredCasesRejectFlatExpressDespitePassingWriterTest(t *testing.T) {
 	}
 	fixed := run("Fix express", `price=0; if [ "$2" -lt 6000 ]; then price=450; fi
 if [ "$1" = express ]; then price=$((price+250)); fi; echo "$price"`)
-	if !fixed.Acceptance.Ready || fixed.Acceptance.RequiredCases != "verified" || len(fixed.Check.Commands) != 6 {
+	if !fixed.Acceptance.Ready || fixed.Acceptance.RequiredCases != "verified" || fixed.Check == nil || len(fixed.Check.Commands) != 6 {
 		t.Fatalf("correct result blocked: %+v", fixed)
 	}
 	commitTestFile(t, f.checkout, "writer-test", "exit 0", "Bypass own tests")
 	stale := inspectChanges(t, f.Service, fixed.RequestID, false)
 	if stale.Acceptance.Ready || stale.Acceptance.RequiredCases != "stale" {
 		t.Fatalf("new tree accepted: %+v", stale)
+	}
+}
+
+// A required case prepares and inspects a fresh checkout. Give each phase
+// the fixture's liveness bound, including publication after the last command.
+func waitForRequiredCaseProgress(t *testing.T, f *checkFixture, task, id string, progress <-chan string) RequestStatus {
+	t.Helper()
+	f.mu.Lock()
+	done := f.requests[id].done
+	f.mu.Unlock()
+	phase := "before the first check command"
+	for {
+		started := time.Now()
+		timer := time.NewTimer(checkFixtureWaitLimit)
+		select {
+		case command := <-progress:
+			timer.Stop()
+			t.Logf("%s (%s): %q finished after %s", task, id, command, time.Since(started))
+			phase = "after " + command
+		case <-done:
+			timer.Stop()
+			t.Logf("%s (%s): result published %s %s", task, id, time.Since(started), phase)
+			return f.wait(id)
+		case <-timer.C:
+			fatalWithStacks(t, task+" ("+id+"): no check progress "+phase)
+		}
 	}
 }
 

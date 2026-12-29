@@ -457,6 +457,21 @@ With a marker at the end, one CPU profile of the earlier filter attributed 5.18 
 
 Run the checks with `scripts/check.sh`: gofmt, go vet, then the tests, with `./integration` after the other packages. The integration tests take about five minutes. Each package has a 20-minute overall deadline so the complete Core suite can also finish on a loaded host. The full check aims at under 12 minutes on an Apple Silicon Mac without outside load (it took about 25 when every package ran its tests one after the other): the tests of `internal/core` run in parallel, and the integration tests run in four processes at once (`CHECK_INTEGRATION_SHARDS=1` runs them in one, for a failure that only a shard shows). They use scripted model servers on loopback and temporary repositories. The OpenCode and Claude Code live-runtime tests use their installed CLIs on macOS. Set `BETTER_ORCHESTRATOR_TEST_CODEX` to select the Codex executable under test and `BETTER_ORCHESTRATOR_TEST_OPENCODE` for OpenCode. The writer flows that must hold for every runtime (cancel, a service crash, approvals, delivery) are in the [writer conformance matrix](writer-conformance.md).
 
+#### Checks under load
+
+On macOS, run these fixture checks once without competing builds and again while `uptime` reports a one-minute load average around 100. Keep the Go dependencies available locally and disable external network access while allowing loopback. The Copilot start test uses a local fake executable.
+
+```sh
+go test -count=1 -v -timeout 20m ./internal/core -run '^TestRequiredCases'
+go test -count=1 -v -timeout 20m ./cmd/better-orchestrator -run '^TestPS(LimitsFetchesAndKeepsHealthyResultsAfterSeveralSlowServices|DiscardsLateResponseBeforeTwoParallelReports)$'
+go test -count=1 -v -timeout 20m ./internal/copilot -run '^TestCopilotThatDoesNotAnswerAStartStepFailsTheStart$'
+go test -count=1 -v -timeout 20m ./integration -run '^(TestFailedOpenCodeRequestIsMarkedRetriedAndRestartedWithAnotherModel|TestGitWorktreeOperationsLeaveOtherWorkersResponsive)$'
+```
+
+The restart test pauses its TUI while the service publishes the retry's failure. Check the three inspection milestones in the integration log. Git reaches the gate, the inspected worker accepts a new request while Git is blocked, and the TUI displays the result after release. The independent CLI commands share an eight-second deadline. Core logs a wait for each check command and for publication of the result. The `ps` test logs a separate session-discovery sample, socket arrival times for both fetch batches, and the time when output finishes.
+
+For the full check, use a disposable host environment with isolated runtime homes and network access restricted to loopback. Run `scripts/check.sh` with its ordinary shard settings from the checkout being verified. Record `uptime` before, during and after the check. Keep any loaded failure and its phase log, then run that named test once in isolation for comparison.
+
 ## Worker supervision
 
 The user opens a terminal in a desktop app and starts the TUI. The app’s agent acts as the **coordinating agent**. It starts workers and sends them requests. The worker list on the left shows their status. Selecting a worker opens its history on the right, with a message input below. Each tool call expands to show its output and result.

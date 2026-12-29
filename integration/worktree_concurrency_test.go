@@ -2,7 +2,6 @@ package integration
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,29 +10,29 @@ import (
 	"time"
 )
 
+const (
+	gitConcurrencyBusyTask        = "Keep one worker active until it is canceled."
+	gitConcurrencyReadyTask       = "Get ready."
+	gitConcurrencyCreateTask      = "Prepare the checkout."
+	gitConcurrencyInspectTask     = "Prepare the checkout for review."
+	gitConcurrencyNewTask         = "Finish an independent request."
+	gitConcurrencyIndependentTask = "Work while Git is blocked."
+	gitConcurrencyFollowUpTask    = "Use the inspected checkout again."
+)
+
 func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 	for _, operation := range []string{"create", "inspect", "remove"} {
 		t.Run(operation, func(t *testing.T) {
 			gate := gateGitOperation(t, operation)
 			defer gate.unblock(t)
-			const busyTask = "Keep one worker active until it is canceled."
-			h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				messages, err := modelUserMessages(r)
-				if err != nil || len(messages) == 0 {
-					http.Error(w, "expected an active request", http.StatusBadRequest)
-					return
-				}
-				if messages[len(messages)-1] == busyTask {
-					<-r.Context().Done()
-					return
-				}
-
-				scriptedReply(w, r)
-			}))
+			h := newSessionFixture(t)
 			commitInitialFile(h)
 
-			task := []string{"start", "--repo", h.repo, "--task", busyTask, "--submission-id", "independent-worker"}
+			task := []string{"start", "--repo", h.repo, "--task", gitConcurrencyBusyTask, "--submission-id", "independent-worker"}
 			other := cliJSON[testReceipt](h, task...)
+			pollUntil(t, func() bool {
+				return cliJSON[testRequest](h, "status", other.RequestID).Status == "working"
+			})
 			var terminal *terminalOutput
 			var pendingStart *exec.Cmd
 			var target testReceipt
@@ -42,7 +41,7 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 			// takes seconds of its own: this worker is ready before Git blocks.
 			var ready testReceipt
 			warmUp := func() {
-				ready = cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", "Get ready.")
+				ready = cliJSON[testReceipt](h, "start", "--repo", h.repo, "--task", gitConcurrencyReadyTask)
 				if result := cliJSON[testRequest](h, "wait", ready.RequestID); result.Status != "completed" {
 					t.Fatalf("independent worker = %+v", result)
 				}
@@ -50,22 +49,23 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 			if operation == "create" {
 				warmUp()
 				gate.enable(t)
-				pendingStart = h.command("start", "--repo", h.repo, "--role", "writing", "--task", "Prepare the checkout.", "--submission-id", "gated-write")
+				pendingStart = h.command("start", "--repo", h.repo, "--role", "writing", "--task", gitConcurrencyCreateTask, "--submission-id", "gated-write")
 				if err := pendingStart.Start(); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				target = cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--task", "Prepare the checkout for review.")
+				target = cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--task", gitConcurrencyInspectTask)
 				if result := cliJSON[testRequest](h, "wait", target.RequestID); result.Status != "completed" {
 					t.Fatalf("writing request = %+v", result)
 				}
 				tree = findWritingCheckout(t, cliJSON[listedWorktrees](h, "list"), target.WorkerID)
+				warmUp()
 				useFlatWorkerList(h)
 				terminal = openTerminal(h)
-				terminal.expect(h.context, t, busyTask)
+				terminal.expect(h.context, t, gitConcurrencyBusyTask)
+				beforeSelection := len(terminal.contents())
 				terminal.typeKeys(t, "\x1b[B")
-				terminal.expect(h.context, t, "Prepare the checkout for review.")
-				warmUp()
+				terminal.expectAfter(h.context, t, beforeSelection, gitConcurrencyInspectTask)
 				if operation == "inspect" {
 					gate.enable(t)
 				}
@@ -77,6 +77,7 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 				}
 			}
 
+			waitingForGit := time.Now()
 			pollUntil(t, func() bool {
 				_, err := os.Stat(gate.entered)
 				return err == nil
@@ -84,6 +85,8 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(h.context, quickCLIBound)
 			defer cancel()
+			gitBlocked := time.Now()
+			t.Logf("%s Git command reached its gate after %s", operation, gitBlocked.Sub(waitingForGit))
 			quickCLI := *h
 			quickCLI.context = ctx
 			if got := cliJSON[testReceipt](&quickCLI, task...); got != other {
@@ -93,8 +96,8 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 				t.Fatalf("independent cancellation while Git was blocked = %+v", got)
 			}
 
-			readOnly := cliJSON[testReceipt](&quickCLI, "start", "--repo", h.repo, "--task", "Finish an independent request.")
-			independent := cliJSON[testReceipt](&quickCLI, "submit", "--worker", ready.WorkerID, "--task", "Work while Git is blocked.")
+			readOnly := cliJSON[testReceipt](&quickCLI, "start", "--repo", h.repo, "--task", gitConcurrencyNewTask)
+			independent := cliJSON[testReceipt](&quickCLI, "submit", "--worker", ready.WorkerID, "--task", gitConcurrencyIndependentTask)
 			if result := cliJSON[testRequest](&quickCLI, "wait", independent.RequestID); result.Reply != reply {
 				t.Fatalf("independent result while Git was blocked = %+v", result)
 			}
@@ -106,7 +109,11 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 					t.Fatalf("another submission reused the reserved ID: %v: %s", err, out)
 				}
 			case "inspect":
-				followUp := cliJSON[testReceipt](&quickCLI, "submit", "--worker", target.WorkerID, "--task", "Use the inspected checkout again.")
+				followUp := cliJSON[testReceipt](&quickCLI, "submit", "--worker", target.WorkerID, "--task", gitConcurrencyFollowUpTask)
+				if followUp.WorkerID != target.WorkerID || followUp.RequestID == "" || followUp.RequestID == target.RequestID {
+					t.Fatalf("inspection follow-up receipt = %+v, original = %+v", followUp, target)
+				}
+				t.Logf("inspected worker accepted follow-up %s after %s", followUp.RequestID, time.Since(gitBlocked))
 				if result := cliJSON[testRequest](&quickCLI, "wait", followUp.RequestID); result.Status != "completed" {
 					t.Fatalf("follow-up while the checkout was being inspected = %+v", result)
 				}
@@ -122,19 +129,25 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 				}
 			}
 
-			gate.unblock(t)
-			if result := cliJSON[testRequest](h, "wait", readOnly.RequestID); result.Reply != reply {
-				t.Fatalf("worker started while Git was blocked = %+v", result)
+			var beforeRelease int
+			if operation == "inspect" {
+				beforeRelease = len(terminal.contents())
 			}
+			released := time.Now()
+			gate.unblock(t)
 			switch operation {
 			case "create":
 				if err := pendingStart.Wait(); err != nil {
 					t.Fatalf("writing start did not finish: %v", err)
 				}
 			case "inspect":
-				terminal.expect(h.context, t, "Worker accepted a request during inspection")
+				terminal.expectAfter(h.context, t, beforeRelease, "Worker accepted a request during inspection")
+				t.Logf("inspection result visible %s after release", time.Since(released))
 			case "remove":
 				terminal.expect(h.context, t, "Worktree removed")
+			}
+			if result := cliJSON[testRequest](h, "wait", readOnly.RequestID); result.Reply != reply {
+				t.Fatalf("worker started while Git was blocked = %+v", result)
 			}
 		})
 	}
@@ -159,7 +172,7 @@ func gateGitOperation(t *testing.T, operation string) gitGate {
 
 	pattern := map[string]string{
 		"create":  " worktree add --no-track ",
-		"inspect": " core.fsmonitor=false status --porcelain=v1 ",
+		"inspect": " core.fsmonitor=false status --porcelain=v1 -z --no-renames --untracked-files=all --ignored=matching ",
 		"remove":  " worktree remove -- ",
 	}[operation]
 	script := "#!/bin/sh\n" +
