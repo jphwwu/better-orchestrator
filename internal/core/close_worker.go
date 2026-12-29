@@ -85,8 +85,7 @@ type CloseResult struct {
 	WorkerID string `json:"worker_id"`
 	Name     string `json:"name"`
 	Message  string `json:"message"`
-	// WorktreeRemoved and BranchRemoved say that a writer that held nothing
-	// lost its worktree and its branch with the close.
+	// WorktreeRemoved and BranchRemoved report confirmed removals.
 	WorktreeRemoved bool `json:"worktree_removed,omitempty"`
 	BranchRemoved   bool `json:"branch_removed,omitempty"`
 	// IgnoredFilesRemoved lists the entries Git ignores that went with the
@@ -94,6 +93,9 @@ type CloseResult struct {
 	IgnoredFilesRemoved []string `json:"ignored_files_removed,omitempty"`
 	// WorktreeKept is why a writer's worktree and branch stayed.
 	WorktreeKept string `json:"worktree_kept,omitempty"`
+	// CleanupUnconfirmed explains an unknown outcome. When WorktreeRemoved
+	// is true, only the branch is still unconfirmed.
+	CleanupUnconfirmed string `json:"cleanup_unconfirmed,omitempty"`
 }
 
 func closeResult(run *workerRun) CloseResult {
@@ -146,6 +148,9 @@ func (s *Service) CloseSessionWorkerResult(ctx context.Context, workerID string)
 }
 
 func (s *Service) closeWorker(ctx context.Context, workerID string, by closer) (CloseResult, error) {
+	if err := ctx.Err(); err != nil {
+		return CloseResult{}, err
+	}
 	run, stopped, result, err := s.beginWorkerClose(workerID, by)
 	if stopped == nil {
 		return result, err
@@ -156,7 +161,7 @@ func (s *Service) closeWorker(ctx context.Context, workerID string, by closer) (
 		if err != nil {
 			return result, err
 		}
-		return s.removeClosedWorktree(run, result), nil
+		return s.removeClosedWorktree(ctx, run, result), nil
 	case <-ctx.Done():
 		return result, errors.Join(err, ctx.Err())
 	}

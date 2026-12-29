@@ -907,7 +907,11 @@ The close removes the worktree and branch only when all of this holds:
 - Neither reflog lists a commit that the branch no longer reaches, as after an amend, rebase or reset.
 - No other worker, reviewer or process uses the worktree. Close reviewers of the work first.
 
-Otherwise the answer says which of these failed and nothing is removed. Right before Git removes the worktree, the service checks all of it again. If `origin/main` or the branch moves after the worktree is gone, the branch stays.
+The service repeats the checks before removing the worktree. A process listing has its own three-second limit within the ten-second cleanup budget. If a check stops, read the step named in the reply. The optional `cleanup_unconfirmed` field explains an unknown outcome. With `worktree_removed: true`, only the branch remains unconfirmed. A timeout during a Git command can mean earlier checks used up the budget.
+
+- **Worktree kept.** Check the reason, preserve local work and retry `close` once the blocker clears. The service checks ownership, files, processes and the merge again.
+- **Worktree removed, branch still present or unconfirmed.** Check `git worktree list`, the branch tip and `origin/main`. Retry `close` with the same worker ID. Only a pending branch deletion authorized by a completed worktree check can resume. The service checks the branch, its reflog, stashes, other checkouts and the merge again. A moved or replaced branch stays.
+- **Cleanup unconfirmed or no reply.** Wait for any other close to finish. Inspect the checkout directory, Git registration and branch separately. If only the directory or only the registration remains, preserve any files and investigate before manual cleanup. Never force removal. If both remain intact or both are gone, retry `close` to check the current state.
 
 ### Auto-close and corrections
 

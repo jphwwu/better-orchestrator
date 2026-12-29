@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // originMain is the only ref that proves a writer's commits were taken over. A
@@ -25,7 +26,12 @@ func proofGit(ctx context.Context, commonDir string, args ...string) (string, er
 	}, args...)...)
 	command.Env = append(command.Env, "GIT_GRAFT_FILE="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1")
 
-	return readGitOutput(command, commonDir, args)
+	start := time.Now()
+	output, err := readGitOutput(command, commonDir, args)
+	if stopped := cleanupContextError(ctx); stopped != nil {
+		return "", fmt.Errorf("git %s interrupted after %s: %w", strings.Join(args, " "), time.Since(start).Round(time.Millisecond), stopped)
+	}
+	return output, err
 }
 
 // exitedWith reports whether err is a command that ran and exited with code.
@@ -70,8 +76,10 @@ func proveInOriginMain(ctx context.Context, commonDir, base, head string) (strin
 	}
 
 	// A branch that was reset below its base is not the worker's work.
-	if holds, err := isAncestor(ctx, commonDir, base, head); err != nil || !holds {
-		return "", errors.Join(errors.New("the branch no longer holds its base commit"), err)
+	if holds, err := isAncestor(ctx, commonDir, base, head); err != nil {
+		return "", err
+	} else if !holds {
+		return "", errors.New("the branch no longer holds its base commit")
 	}
 	if holds, err := isAncestor(ctx, commonDir, head, origin); err != nil || holds {
 		return origin, err

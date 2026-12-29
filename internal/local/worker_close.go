@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -84,8 +85,21 @@ func (c *Client) CloseOwnedWorker(ctx context.Context, workerID string) (core.Cl
 
 func (c *Client) closeWorker(ctx context.Context, workerID, query string) (core.CloseResult, error) {
 	result, err := worktreeCall[core.CloseResult](ctx, c, http.MethodPost, workerID, "/close"+query)
-	if err == nil && (result.WorkerID == "" || result.WorkerID != workerID) {
-		return core.CloseResult{}, errors.New("Close result is unconfirmed. Check the worker and its checkout before retrying")
+	const unconfirmed = "Close result is unconfirmed. Check the worker, its checkout and branch before retrying close"
+	if ctx.Err() != nil {
+		return core.CloseResult{}, fmt.Errorf("%s: %w", unconfirmed, ctx.Err())
 	}
-	return result, err
+	if err != nil {
+		// A decoder can populate fields before rejecting a broken reply.
+		if result.WorkerID != "" || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return core.CloseResult{}, fmt.Errorf("%s: %w", unconfirmed, err)
+		}
+		return core.CloseResult{}, err
+	}
+	if result.WorkerID == "" || result.WorkerID != workerID || result.Message == "" ||
+		result.BranchRemoved && !result.WorktreeRemoved || result.WorktreeRemoved && result.WorktreeKept != "" ||
+		result.CleanupUnconfirmed != "" && (result.BranchRemoved || result.WorktreeKept != "") {
+		return core.CloseResult{}, errors.New(unconfirmed)
+	}
+	return result, nil
 }
