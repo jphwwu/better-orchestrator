@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/heavyslots"
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -39,8 +40,12 @@ type heavyUse struct {
 // showActivityLocked sets the worker's latest activity, unless a heavy
 // command waits for a slot: the wait stays visible, and the activity shows
 // once it ends.
-func (s *Service) showActivityLocked(run *workerRun, activity string) {
-	s.noteActivityLocked(run, activity)
+func (s *Service) showActivityLocked(run *workerRun, activity string, observedAt time.Time) {
+	if observedAt.IsZero() {
+		s.noteActivityLocked(run, activity)
+	} else {
+		run.activityEvidence = toolActivityEvidence{request: run.active, text: activity, at: observedAt}
+	}
 	if run.heavy.waiting > 0 {
 		run.heavy.resume = activity
 		return
