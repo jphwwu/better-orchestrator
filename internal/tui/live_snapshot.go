@@ -125,13 +125,18 @@ func (m model) updateLiveSnapshot(msg snapshotMessage) (tea.Model, tea.Cmd) {
 	}
 	hadError := m.err != nil
 	m.err = msg.err
+	wasEmpty := m.sessionEmpty
+	m.sessionEmpty = msg.err == nil && msg.view != nil && msg.view.NoLiveWorkers
 	if msg.err != nil {
 		return m, next
+	}
+	if m.sessionEmpty && !wasEmpty {
+		m.setupOffset = 0
 	}
 	if msg.unchanged {
 		rescoped := m.refreshScope()
 		opened := openOldest && m.openOldestApproval()
-		m.unchangedUI = !hadError && !rescoped && !opened
+		m.unchangedUI = !hadError && wasEmpty == m.sessionEmpty && !rescoped && !opened
 		return m, tea.Batch(m.refreshChangeCounts(), next)
 	}
 	m.liveView = msg.view

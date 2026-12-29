@@ -719,7 +719,7 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.clickQuestion(msg.Y)
 	}
 
-	if m.cleanup != nil || m.review != nil || m.rename != nil || m.restart != nil || m.dismiss != nil {
+	if m.cleanup != nil || m.review != nil || m.rename != nil || m.restart != nil || m.dismiss != nil || m.setupShown() {
 		return m, nil
 	}
 	g := m.geometry()

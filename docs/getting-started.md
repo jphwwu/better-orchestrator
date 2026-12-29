@@ -22,9 +22,11 @@ Preview first to see the resolved settings and access report. The preview checks
 
 On Linux, omit the `--check` line. When you are ready to run the task, remove `--preview` and use the receipt's `tui_command` to watch. The CLI starts the shared service as needed. On macOS, select the worker and press F10 to see the diff and the check.
 
+You can copy this preview with Ctrl+P in the TUI's [first-run guide](coordinating-agent.md#first-run). Reopen the TUI after your preview to return to the guide while the shared service has no live workers, even if the preview failed because the runtime was missing. The guide leaves the decision to run the task to you.
+
 ### Optional chat setup
 
-To let a [coordinating agent](../GLOSSARY.md#roles) start workers and collect replies in your chat, [register Better Orchestrator with your client](../README.md#register-the-mcp-server). MCP (Model Context Protocol) lets the chat agent call Better Orchestrator's tools. The empty TUI offers a shortcut to copy the shared registration command for Claude Code. Run `better-orchestrator doctor` if you want to check the chat setup or find the Codex registration command.
+To let a [coordinating agent](../GLOSSARY.md#roles) start workers and collect replies in your chat, [register Better Orchestrator with your client](../README.md#register-the-mcp-server). MCP (Model Context Protocol) lets the chat agent call Better Orchestrator's tools. In the first-run guide, Ctrl+W copies the shared registration command for Claude Code. Run `better-orchestrator doctor` if you want to check the chat setup or find the Codex registration command.
 
 A shared registration (`mcp --shared`) uses the same service as the direct CLI. In a recognized chat, `list` shows its workers. Use `list --all` for all shared workers. For a private session, register with `mcp` alone. Its workers stop on disconnect. The TUI can supervise them.
 

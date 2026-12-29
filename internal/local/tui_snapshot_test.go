@@ -208,6 +208,48 @@ func TestTUISnapshotReaderSupportsOldAndRestartedServices(t *testing.T) {
 	}
 }
 
+func TestTUISnapshotConfirmsEmptyOnlyWithCurrentService(t *testing.T) {
+	emptyService := snapshotHistory(t, 0, 0, 0)
+	client := &Client{http: &http.Client{Transport: handlerTransport{serverFor(emptyService, user).Handler}}, actor: user}
+	fetch := func(previous SnapshotView, wantEmpty, wantChanged bool) SnapshotView {
+		t.Helper()
+		view, changed, err := client.RefreshSnapshot(t.Context(), previous, "", nil)
+		if err != nil || view.NoLiveWorkers != wantEmpty || changed != wantChanged {
+			t.Fatalf("empty = %t, changed = %t, err = %v; want empty = %t, changed = %t",
+				view.NoLiveWorkers, changed, err, wantEmpty, wantChanged)
+		}
+		return view
+	}
+
+	empty := fetch(SnapshotView{}, true, true)
+	fetch(empty, true, false)
+
+	occupied := snapshotHistory(t, 1, 1, 0)
+	client.http.Transport = handlerTransport{serverFor(occupied, user).Handler}
+	view := fetch(empty, false, true)
+	if len(view.Data.Workers) != 1 {
+		t.Fatalf("workers after reconnect = %v", view.Data.Workers)
+	}
+	if err := occupied.CloseWorker(t.Context(), "worker_00"); err != nil {
+		t.Fatal(err)
+	}
+	fetch(view, true, true)
+
+	// A full legacy snapshot and an older incremental snapshot lack the confirmation.
+	for _, response := range []any{emptyService.Snapshot(), core.TUISnapshotDelta{
+		Revision: "old.1", Reset: true, WorkerIDs: &[]string{},
+	}} {
+		client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, response)
+		})}
+		fetch(empty, false, true)
+	}
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	fetch(SnapshotView{}, false, false)
+}
+
 func TestTUISnapshotKeepsCheckCommandsInSelectedDetailsOnly(t *testing.T) {
 	w := core.Worker{ID: "writer", LatestRequestID: "r", RequestIDs: []string{"r"}}
 	update := core.TUISnapshotDelta{

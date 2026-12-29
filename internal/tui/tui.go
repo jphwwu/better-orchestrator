@@ -157,6 +157,11 @@ type model struct {
 	// allTabs holds every discovered session before the scope is applied.
 	allTabs []sessionTab
 
+	// Discovery is incomplete when a candidate was inaccessible or did not answer.
+	discoverIncomplete bool
+	// Only a refresh for the selected session confirms that it is empty.
+	sessionEmpty bool
+
 	sessions       []sessionTab
 	current        string
 	requested      string
@@ -199,8 +204,9 @@ type sessionSelection struct {
 }
 
 type discoveryMessage struct {
-	sessions []sessionTab
-	err      error
+	sessions   []sessionTab
+	err        error
+	incomplete bool
 }
 
 type refreshMessage struct{ tick uint64 }
@@ -266,7 +272,7 @@ func (m model) Init() tea.Cmd {
 }
 
 func (m model) discover() tea.Msg {
-	infos, err := local.Sessions()
+	infos, rejected, err := local.SessionsForReport()
 	if err != nil {
 		return discoveryMessage{err: err}
 	}
@@ -327,7 +333,10 @@ func (m model) discover() tea.Msg {
 			m.scope.ContainsDirectory(session.Directory)
 		}
 	}
-	return discoveryMessage{sessions: withClaudeSubagents(live, native, now, lifetime)}
+	return discoveryMessage{
+		sessions:   withClaudeSubagents(live, native, now, lifetime),
+		incomplete: rejected > 0 || len(live) < len(infos),
+	}
 }
 
 // claudeSessions reads the hook logs with the auto-close delay the TUI shows,
@@ -378,6 +387,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case discoveryMessage:
 		m.discovered = true
 		m.discoverErr = msg.err
+		m.discoverIncomplete = msg.incomplete
 		if msg.err == nil {
 			for _, tab := range msg.sessions {
 				for _, old := range m.sessions {
@@ -619,6 +629,7 @@ func (m *model) updateSessions(tabs []sessionTab) {
 	if tab, ok := m.currentTab(); ok {
 		if (m.client == nil) != (tab.client == nil) {
 			m.client, m.err, m.liveView = tab.client, nil, tab.view
+			m.sessionEmpty = false
 			m.modelPicker, m.rename, m.dismiss = nil, nil, nil
 			if m.archive == nil {
 				m.cleanup = nil
@@ -665,6 +676,7 @@ func (m *model) switchSession(id string) {
 		m.tabSelections[m.current] = selection
 	}
 	m.current, m.client, m.err, m.liveView = id, nil, nil, nil
+	m.sessionEmpty = false
 	m.setupOffset = 0
 	m.data, m.selected, m.offset, m.hidden = core.Snapshot{}, 0, 0, 0
 	m.selectedNative = ""
@@ -1210,8 +1222,12 @@ func (m model) renderFrame() string {
 		body = s.box("Better Orchestrator", wrapStyled(clean(m.discoverErr.Error()), g.body.w-4, s.failure), g.body.w, g.body.h, true)
 	case !m.discovered:
 		body = s.box("Better Orchestrator", []string{s.muted.Render(spinner() + " Looking for sessions…")}, g.body.w, g.body.h, true)
-	case m.current == "":
+	case m.setupShown():
 		body = s.box("Better Orchestrator", m.visibleSetup(g.body), g.body.w, g.body.h, true)
+	case m.current == "" && m.discoverIncomplete:
+		body = s.box("Better Orchestrator", wrapStyled("Could not reach every session; retrying.", g.body.w-4, s.muted), g.body.w, g.body.h, true)
+	case m.current == "":
+		body = s.box("Better Orchestrator", wrapStyled(emptyScopeHint, g.body.w-4, s.muted), g.body.w, g.body.h, true)
 	case m.err != nil:
 		// The TUI polls the session again on its own; workers keep running meanwhile.
 		notice := "Lost the connection to this session; retrying. Workers keep running."
