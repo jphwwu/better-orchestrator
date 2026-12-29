@@ -189,7 +189,8 @@ func TestClosingReadyWorkerStopsProcessAndPreservesHistory(t *testing.T) {
 	terminal.expect(h.context, t, "Enter close worker")
 	terminal.typeKeys(t, "\r")
 	terminal.expect(h.context, t, "Worker closed")
-	terminal.expect(h.context, t, "No workers yet")
+	terminal.expectScreen(t, 25, 50, "empty session with the closed worker in the archive",
+		screenHas("No live workers in this session", "1 closed worker"))
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("closed worker process remains: %v", err)
 	}

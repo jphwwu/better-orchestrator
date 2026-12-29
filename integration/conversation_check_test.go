@@ -114,7 +114,7 @@ func TestHistoricalCheckAcrossConversationF10AndCLI(t *testing.T) {
 	assertCLI(writer.RequestID, "stale", false)
 	showLarge(historical, "Request "+next.RequestID, unknown)
 	cliJSON[core.CloseResult](owner, "close", writer.WorkerID, "--wait")
-	showLarge("No workers yet")
+	showLarge("No live workers in this session", "1 closed worker", "Copy preview")
 	large.typeKeys(t, openArchiveKey)
 	showLarge("Enter open")
 	large.typeKeys(t, "\r")

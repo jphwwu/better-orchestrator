@@ -47,20 +47,23 @@ func (m model) setupLines(width int) []string {
 	if m.current != "" {
 		heading = "No live workers in this session"
 	}
-	lines := []string{
-		s.accent.Render(heading),
-		s.bold.Render("Direct CLI · better-orchestrator start · " + m.keys.ctrl("P") + " Copy preview"),
+	lines := []string{s.accent.Render(heading)}
+	if m.current != "" && m.closedWorkers > 0 {
+		lines = append(lines, s.muted.Render(m.emptyListText()))
+	}
+	lines = append(lines,
+		s.bold.Render("Direct CLI · better-orchestrator start · "+m.keys.ctrl("P")+" Copy preview"),
 		s.text.Render("Codex works without Claude Code or MCP."),
 		s.text.Render("Sign in: codex login · copilot login"),
 		s.bold.Render("Optional chat · MCP"),
 		s.text.Render("Coordinator: your chat. Workers: task agents."),
-		s.text.Render(m.keys.ctrl("W") + " Copy Claude Code command"),
+		s.text.Render(m.keys.ctrl("W")+" Copy Claude Code command"),
 		s.bold.Render("Offline demo · better-orchestrator demo"),
 		s.text.Render("In another terminal, preview in a disposable Git repo with a commit."),
 		s.text.Render("Preview shows settings without a worker or model request."),
 		s.text.Render("Remove --preview to start and use your subscription or API billing."),
 		s.text.Render("Codex can also read files outside this project."),
-	}
+	)
 	preview := m.directPreviewLines()
 	lines = append(lines, s.bold.Render(clean(preview[0])))
 	command := preview[1:]
@@ -100,9 +103,6 @@ func (m model) setupLines(width int) []string {
 	if m.scopeActive() {
 		lines = append([]string{s.accent.Render("Showing " + m.scope.Name + " only"),
 			s.muted.Render(emptyScopeHint), ""}, lines...)
-	}
-	if m.current != "" && m.closedWorkers > 0 {
-		lines = append(lines, "", s.muted.Render(m.emptyListText()))
 	}
 
 	var wrapped []string
