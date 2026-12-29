@@ -52,7 +52,7 @@ One conversation's workers with one run label, after a writing worker of them wa
 
 **Worker section**
 
-A collapsible part of the TUI worker list grouped by **Worker owner**, **Run label** or current state. Conversation and run sections show workers needing attention first. The state view has three sections derived from the **worker state**: Needs you holds `◉` workers and every worker with a reply or failure the user has not read, also while it works on; Working holds the other `●` workers; Ready, read holds the rest (`○`, and `✕` once the failure is read). A section header counts its working workers with `●` and its ready ones with `○`, the glyphs of their cards. Folds are separate for each tab and view. A folded section keeps its counts and attention markers.
+A collapsible part of the TUI worker list grouped by **Worker owner**, **Run label** or current state. The [grouping guide](docs/worker-grouping.md) describes the sections, how they count attention and how folds work.
 
 **Worker name**
 

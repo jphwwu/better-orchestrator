@@ -45,39 +45,61 @@ type workerListState int
 
 const (
 	needsYou workerListState = iota
+	needsCoordinator
+	unknownRecipient
+	unreadResults
 	working
 	readyRead
 	unknownStatus
 )
 
-// The state view always heads the first stateSections sections. The last one
-// appears only while a worker belongs to it.
-var stateLabels = [...]string{"Needs you", "Working", "Ready, read", "Unknown status"}
+var stateLabels = [...]string{
+	"For you", "To coordinator", "Owner unknown", "Unread results", "Working", "Ready, read", "Unknown status",
+}
 
-const stateSections = int(unknownStatus)
+func (state workerListState) needsAttention() bool { return state <= unreadResults }
 
-// listState is the section of the worker list's state view, derived from the
-// worker's state: anything the user has not seen yet, a reply or a failure
-// included, needs them even while the worker works on, and a failure they
-// have read is ready.
-func listState(state workerState, counts attentionCounts) workerListState {
+// listStateOf determines a worker's section and counts all its attention items,
+// including unread results on a worker that is already working again.
+func (m model) listStateOf(worker core.Worker) (workerListState, attentionCounts) {
+	counts := countAttention(m.workerAttention(m.current, m.data, worker))
 	switch {
-	case state == stateNeedsYou, counts != (attentionCounts{}):
-		return needsYou
-	case state == stateWorking:
-		return working
-	case state == stateUnknown:
-		return unknownStatus
+	case counts[approvalAttention] > 0 || worker.Status == "awaiting approval":
+		return needsYou, counts
+	case counts[questionAttention] > 0:
+		return m.questionListState(worker), counts
+	case worker.Status == "awaiting answer":
+		return unknownRecipient, counts
+	case counts[failureAttention] > 0 || counts[replyAttention] > 0:
+		return unreadResults, counts
+	}
+	switch classify(m.data, worker, counts) {
+	case stateWorking:
+		return working, counts
+	case stateUnknown:
+		return unknownStatus, counts
 	default:
-		return readyRead
+		return readyRead, counts
 	}
 }
 
-// listStateOf is the worker's section in the state view and its attention,
-// counted once.
-func (m model) listStateOf(worker core.Worker) (workerListState, attentionCounts) {
-	counts := countAttention(m.workerAttention(m.current, m.data, worker))
-	return listState(classify(m.data, worker, counts), counts), counts
+func (m model) questionListState(worker core.Worker) workerListState {
+	tab, _ := m.currentTab()
+	state := unknownRecipient
+	for _, id := range worker.RequestIDs {
+		for _, question := range m.data.Requests[id].Questions {
+			if question.State != "pending" {
+				continue
+			}
+			switch workerQuestionOwner(tab, worker, question) {
+			case personalQuestion:
+				return needsYou
+			case coordinatorQuestion:
+				state = needsCoordinator
+			}
+		}
+	}
+	return state
 }
 
 func workingStatus(status string) bool {
@@ -108,10 +130,22 @@ func boxTitleRoom(width int) int { return width - 6 }
 
 // workersTitle is the title of the worker pane within room cells.
 func (m model) workersTitle(room int) string {
-	if m.requested != "" {
-		return "Workers · Tab only · " + oneLine(m.current)
+	if m.combinedConversations() {
+		return "Workers · all tabs"
 	}
-	if tab, ok := m.currentTab(); ok && !tab.info.Shared && !m.combinedConversations() && m.workerGrouping() == local.GroupByConversation {
+	if tab, ok := m.currentTab(); ok && (m.requested != "" || m.workerGrouping() != local.GroupByConversation) {
+		prefix := "Tab "
+		if m.requested != "" {
+			prefix = "Tab only · "
+		}
+		name := cmp.Or(oneLine(tab.info.Label), oneLine(tab.info.ID))
+		suffix := " · " + string(m.workerGrouping())
+		if room-lipgloss.Width(prefix+suffix) < min(12, lipgloss.Width(name)) {
+			suffix = ""
+		}
+		return prefix + conversationLabel(tab.info.ID, name, max(1, room-lipgloss.Width(prefix+suffix))) + suffix
+	}
+	if tab, ok := m.currentTab(); ok && !tab.info.Shared && m.workerGrouping() == local.GroupByConversation {
 		if source := sourceLabel(tab.info.IDSource); source != "" {
 			return "Workers · " + source + " · " + oneLine(tab.info.Label)
 		}
@@ -188,7 +222,7 @@ func (m model) workerSections() []workerSection {
 	}
 
 	if mode == local.GroupByState {
-		for _, label := range stateLabels[:stateSections] {
+		for _, label := range stateLabels {
 			addSection(workerSectionKey{sessionID: m.current, mode: mode, value: label})
 		}
 	}
@@ -218,6 +252,18 @@ func (m model) workerSections() []workerSection {
 				}
 			}
 		}
+	}
+
+	if mode == local.GroupByState {
+		sections = slices.DeleteFunc(sections, func(section workerSection) bool {
+			switch section.label {
+			case stateLabels[unreadResults], stateLabels[working], stateLabels[readyRead]:
+				return false
+			default:
+				return len(section.workers) == 0 && !m.foldedSections[section.key] &&
+					(m.focusedSection == nil || *m.focusedSection != section.key)
+			}
+		})
 	}
 
 	legacyLabels := make(map[string]int)
@@ -267,8 +313,10 @@ func (m model) workerSections() []workerSection {
 		}
 
 		slices.SortStableFunc(section.workers, func(a, b sectionWorker) int {
-			if order := cmp.Compare(a.state, b.state); order != 0 {
-				return order
+			if !a.state.needsAttention() || !b.state.needsAttention() {
+				if order := cmp.Compare(a.state, b.state); order != 0 {
+					return order
+				}
 			}
 
 			return a.start.Compare(b.start)
@@ -305,12 +353,12 @@ func (section *workerSection) addWorker(worker core.Worker, entry sectionWorker,
 		section.working++
 	}
 
-	switch entry.state {
-	case readyRead:
+	switch {
+	case entry.state == readyRead:
 		section.ready++
-	case unknownStatus:
+	case entry.state == unknownStatus:
 		section.unknown++
-	case needsYou:
+	case entry.state.needsAttention():
 		section.waiting++
 		for kind, count := range counts {
 			section.markers[kind] += count

@@ -100,7 +100,7 @@ func TestWorkerSectionCountsWorkersWithPendingAttention(t *testing.T) {
 
 	section := m.workerSections()[0]
 	counts := section.countLabels(m.theme(), false)
-	if section.working != 1 || section.waiting != 2 || !strings.Contains(counts, "◆?✕• 2 need you") {
+	if section.working != 1 || section.waiting != 2 || !strings.Contains(counts, "◆?✕• 2 need attention") {
 		t.Fatalf("section counts = %q, want one working and two needing attention", counts)
 	}
 	if section.workers[0].index != 0 {

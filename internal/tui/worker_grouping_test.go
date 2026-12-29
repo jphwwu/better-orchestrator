@@ -80,7 +80,7 @@ func TestLegacyRunGroupingUsesExactLabelsWithinAConversation(t *testing.T) {
 		}
 	}
 
-	find(t, m, "Workers · by run")
+	find(t, m, "Tab better-orchestrator · run")
 	find(t, m, "● 06 Profile working")
 	find(t, m, "◐ Nightly check ready, unread")
 	find(t, m, "● night working")
@@ -103,7 +103,7 @@ func TestStateGroupingMovesTheSelectedWorkerIntoFoldedReadySectionWhenRead(t *te
 	if !slices.Equal(counts, []int{2, 2, 3}) {
 		t.Fatalf("counts in attention, working, ready order = %v", counts)
 	}
-	find(t, m, "Workers · by state")
+	find(t, m, "Tab better-orchestrator · state")
 	find(t, m, "Night run")
 	find(t, m, "▸ Ready, read")
 
@@ -130,14 +130,14 @@ func TestFoldedStateHeaderKeepsFocusWhenItsLastWorkerMoves(t *testing.T) {
 		}
 	}
 	m.applySnapshot(m.data)
-	find(t, m, "▌▸ Needs you")
+	find(t, m, "▌▸ Unread results")
 	next, cancel := m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
 	if cancel != nil || next.(model).hasSelectedWorker() {
 		t.Fatal("an emptied section allowed canceling an unrelated worker")
 	}
 
 	m = shortcut(m, tea.KeyCtrlG)
-	find(t, m, "▾ Needs you")
+	find(t, m, "▾ Unread results")
 }
 
 func TestRunAndConversationWithIdenticalKeysFoldIndependently(t *testing.T) {

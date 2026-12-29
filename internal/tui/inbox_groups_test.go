@@ -100,7 +100,7 @@ func TestInboxTableFollowsEveryGroupingView(t *testing.T) {
 		mode local.WorkerGrouping
 		want []string
 	}{
-		{local.GroupByState, []string{"▾ Needs you", "unread", "▾ Working", "younger-working", "▾ Ready, read", "older-ready"}},
+		{local.GroupByState, []string{"▾ Unread results", "unread", "▾ Working", "younger-working", "▾ Ready, read", "older-ready"}},
 		{local.GroupByRun, []string{"▾ No run label"}},
 		{local.GroupByConversation, []string{"▾ First", "▾ Second", "▾ No conversation"}},
 	} {
@@ -308,10 +308,10 @@ func TestInboxStateViewDropsEmptyStateSectionsOnlyWithTheFilter(t *testing.T) {
 	m.selectWorker(0)
 
 	// Without the filter the main list shows the three fixed sections, so does the Inbox.
-	assertOrder(t, m, "▾ Needs you", "▾ Working", "▾ Ready, read", "api")
+	assertOrder(t, m, "▾ Unread results", "▾ Working", "▾ Ready, read", "api")
 	m.inboxNeedsReading = true
 	m.selected = len(m.data.Workers)
-	assertAbsent(t, m, "▾ Needs you", "▾ Working", "▾ Ready, read")
+	assertAbsent(t, m, "▾ Unread results", "▾ Working", "▾ Ready, read")
 }
 
 func TestInboxSubagentRowsShowGlyphNameStateAndTimeWithEmptyOtherColumns(t *testing.T) {

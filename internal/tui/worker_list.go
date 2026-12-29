@@ -35,6 +35,17 @@ func (m model) compactWorkerRows() int {
 		return rows
 	}
 
+	if m.workerGrouping() == local.GroupByState {
+		sections := m.workerSections()
+		rows := len(sections)
+		for _, section := range sections {
+			if !m.foldedSections[section.key] {
+				rows += len(section.workers) * workerEntryRows
+			}
+		}
+		return rows
+	}
+
 	keys := make(map[workerSectionKey]bool)
 	for index := range m.data.Workers {
 		key := m.sectionKey(index)
@@ -42,15 +53,6 @@ func (m model) compactWorkerRows() int {
 		if m.foldedSections[key] {
 			rows -= workerEntryRows
 		}
-	}
-
-	if mode := m.workerGrouping(); mode == local.GroupByState {
-		headings := stateSections
-		if keys[workerSectionKey{sessionID: m.current, mode: mode, value: stateLabels[unknownStatus]}] {
-			headings++
-		}
-
-		return rows + headings
 	}
 
 	return rows + len(keys)
