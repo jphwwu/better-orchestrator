@@ -20,9 +20,11 @@ func (r rect) contains(x, y int) bool {
 // geometry is the screen layout shared by rendering and mouse handling.
 type geometry struct {
 	narrow  bool
+	compact bool
 	body    rect
 	workers rect
 	history rect
+	preview rect
 }
 
 func (m model) isNarrow() bool {
@@ -33,7 +35,7 @@ func (m model) geometry() geometry {
 	width := max(1, m.width)
 	headerHeight := 1 + len(m.headerStatusLines())
 	body := rect{x: 0, y: headerHeight, w: width, h: max(3, m.height-headerHeight-m.footerHeight())}
-	g := geometry{narrow: m.isNarrow(), body: body}
+	g := geometry{narrow: m.isNarrow(), compact: m.compactShown(), body: body}
 	if m.decisionInspection.view == decisionDiff {
 		g.history = body
 		return g
@@ -44,6 +46,19 @@ func (m model) geometry() geometry {
 		top := min(m.inboxTopRows(width, body.h), max(0, body.h-3))
 		g.workers = rect{x: 0, y: body.y, w: width, h: top}
 		g.history = rect{x: 0, y: body.y + top, w: width, h: body.h - top}
+		return g
+	}
+	if g.compact {
+		if !m.discovered || m.discoverErr != nil || m.err != nil || m.current == "" || m.setupShown() {
+			return g
+		}
+		g.workers = body
+		if width >= 100 && body.h >= 20 && m.hasSelectedWorker() {
+			// Leave room for six two-line workers and three section headings.
+			const previewRows = 3
+			g.workers.h -= previewRows
+			g.preview = rect{x: body.x, y: body.y + g.workers.h, w: width, h: previewRows}
+		}
 		return g
 	}
 	if g.narrow {
@@ -125,7 +140,7 @@ const (
 )
 
 func (g geometry) workerRows() int {
-	if g.narrow || g.workers.h-2 < workerCardRows {
+	if g.compact || g.narrow || g.workers.h-2 < workerCardRows {
 		return workerEntryRows
 	}
 
@@ -663,6 +678,8 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.moveInboxSelection(wheel)
 		case m.geometry().workers.contains(msg.X, msg.Y):
 			m.moveListSelection(wheel)
+		case m.compactShown():
+			// The task preview and the space outside the list do not scroll chat.
 		case m.changes != nil:
 			m.scrollWorktreeChanges(wheel * 3)
 		case m.detailOpen():
@@ -746,7 +763,7 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.changes != nil {
+	if g.compact || m.changes != nil {
 		return m, nil
 	}
 

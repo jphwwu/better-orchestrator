@@ -29,6 +29,9 @@ func (m *model) jumpToTestSource() {
 
 	key := toolGroupKey{workerID: m.changes.workerID, requestID: run.RequestID, turnID: run.TurnID, itemID: run.ItemID}
 	m.changes = nil
+	if m.compactShown() {
+		m.compact = false
+	}
 	m.focusedGroups[key.workerID] = key
 	m.expandedGroups[key] = true
 	if run.RequestID != "" {

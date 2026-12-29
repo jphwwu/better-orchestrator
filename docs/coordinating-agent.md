@@ -366,6 +366,8 @@ The shared coordinator socket uses `GET /v2/status/{id}` for status and reply, `
 
 ### Check progress
 
+To scan the worker list in a small terminal, use the TUI's [compact view](reference.md#compact-view). Select the worker before returning to chat to read the full task or use the draft.
+
 A foreground tool with no observable progress for the stall interval gets a **Check progress** hint. The interval starts at tool launch and restarts after new output or the end of a blocking approval, question or heavy-slot wait. Status checks and heartbeats do not clear it. A quiet tool can still be working. Some adapters report output only on completion. A question in free text never triggers an automatic answer, approval, cancellation or retry.
 
 Inspect `progress_check` and `also_progress_checks` in structured waits. Disabling provider stall wake-ups for a wait with `--stall 0` still permits tool progress hints. Acknowledge the delivery ID after handling the event. The acknowledgment applies to that episode for the receiving conversation. It leaves the visible hint until the tool progresses or finishes. A replayed bundle can mark the earlier episode `resolved`. An older client can inspect the status but may need an update to receive a bundle containing a progress check.
