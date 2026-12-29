@@ -81,9 +81,14 @@ func TestCodexAndOpenCodeWritingWorkersUseIndependentCheckouts(t *testing.T) {
 	}
 
 	terminal := openTerminalWith(h, 32, 120, "tui", "--session", info.ID)
-	for _, label := range []string{"Native writer", "ACP writer", "Codex", "OpenCode", "writing"} {
+	for _, label := range []string{"Native writer · writing", "ACP writer", "Codex ·", "OC ✓reviewer"} {
 		terminal.expect(h.context, t, label)
 	}
+	// The sidebar abbreviates the runtime. Check the full identity in the
+	// selected conversation of each writer.
+	terminal.typeKeys(t, "\x1b[B")
+	terminal.expect(h.context, t, "ACP writer · writing")
+	terminal.expect(h.context, t, "OpenCode ·")
 
 	shared := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--runtime", "opencode", "--role", "writing", "--task", openCodeTask)
 	if finished := cliJSON[core.Request](h, "wait", shared.RequestID); finished.Status != "completed" {

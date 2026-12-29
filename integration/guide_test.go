@@ -234,7 +234,7 @@ func TestGuideJourney(t *testing.T) {
 	term := openTerminal(h)
 	ctx, cancel := context.WithTimeout(h.context, eventDeadline)
 	defer cancel()
-	term.expect(ctx, t, "prices awaiting approval")
+	term.expect(ctx, t, "prices Your approval")
 	term.typeKeys(t, "\x1b[15~")
 	term.expect(ctx, t, b.WorkerID)
 	term.typeKeys(t, "d")

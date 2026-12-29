@@ -47,8 +47,17 @@ func TestInterruptedWriterOverview(t *testing.T) {
 					t.Errorf("ps: %v %s\n%s", err, stderr, table)
 				}
 				terminal := openTerminalAt(h, 30, 120)
-				terminal.expect(h.context, t, "writer "+state)
-				terminal.expect(h.context, t, "▌ "+note)
+				// The row shows the request outcome. The chat shows whether
+				// the worker itself is ready to receive another request.
+				outcome := note
+				if note == "prior interruption" {
+					outcome = "completed · " + note
+				}
+				terminal.expect(h.context, t, "▌ ○ writer "+outcome)
+				// With both interrupted requests, the chat opens at the
+				// latest reply and the worker status is above the viewport.
+				terminal.typeKeys(t, "\x1b[5~")
+				terminal.expect(h.context, t, "○ "+state+" · ")
 				terminal.detach(h.context, t)
 			}
 			checkOverview("ready", "interrupted")

@@ -159,6 +159,13 @@ func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name strin
 	if task == "" {
 		task = "Task unavailable"
 	}
+	// A successful follow-up must not hide an earlier interruption when
+	// the model and the latest activity already fill the second line.
+	if status == "completed" && info.requestNote == "prior interruption" &&
+		lipgloss.Width(prefix+glyph+task+" "+status+partSeparator+info.requestNote+attention) <= width {
+		status += partSeparator + info.requestNote
+		resultDetail = info.olderFailuresText()
+	}
 	if name != "" && task != name && lipgloss.Width(prefix+glyph+name+partSeparator+task+"  "+status+attention) <= width {
 		task = name + partSeparator + task
 	}

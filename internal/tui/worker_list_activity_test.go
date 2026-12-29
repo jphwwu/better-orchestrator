@@ -187,6 +187,28 @@ func TestSilentNativeAgentDoesNotCountAsRunning(t *testing.T) {
 	}
 }
 
+func TestStandaloneWorkerHasCompleteAttentionUntilAnUnassignedQuestion(t *testing.T) {
+	m := workerActivityModel(80, 24)
+	w := &m.data.Workers[2]
+	w.OwnerID = ""
+	w.ListActivity.HasCoordinator = false
+	id := w.ListActivity.RequestID
+	r := m.data.Requests[id]
+	if got := m.workerOverview(); !got.partial || got.unassigned != 1 {
+		t.Fatalf("question without an owner: %+v", got)
+	}
+	w.Status = "working"
+	r.Questions = nil
+	m.data.Requests[id] = r
+	if got := m.workerOverview(); got.partial || got.questions != 0 || got.agents != 6 || got.sessions != 3 {
+		t.Fatalf("standalone worker after answering: %+v", got)
+	}
+	delete(m.data.Requests, id)
+	if !m.workerOverview().partial {
+		t.Fatal("a missing request must still mark the overview incomplete")
+	}
+}
+
 func TestWorkerOverviewDoesNotGiveAllClearForPartialData(t *testing.T) {
 	m := workerActivityModel(80, 24)
 	want := workerOverviewCounts{sessions: 3, agents: 6, active: 3, quiet: 1, questions: 1, coordinator: 1, failedChecks: 1}

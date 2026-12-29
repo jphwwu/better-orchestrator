@@ -96,9 +96,8 @@ func (c *workerOverviewCounts) addWorker(tab sessionTab, data core.Snapshot, wor
 	case !knownStatus(worker.Status):
 		c.partial = true
 	}
-	if tab.info.Shared && worker.OwnerID == "" {
-		c.partial = true
-	}
+	// A standalone CLI worker has no conversation. Its requests still
+	// count in full unless a pending question has no known recipient.
 	var approvals, questions int
 	for _, id := range worker.RequestIDs {
 		request, found := data.Requests[id]
