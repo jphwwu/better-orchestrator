@@ -15,7 +15,8 @@ import (
 // The conversation view spans the visible services. An explicit session
 // opens the single-tab list, where Tab still changes the active service.
 func (m model) combinedConversations() bool {
-	if m.requested != "" || m.workerGrouping() != local.GroupByConversation || m.inboxShown() || m.archive != nil {
+	// The offline tour has a scripted selection order within each tab.
+	if m.demo != nil || m.requested != "" || m.workerGrouping() != local.GroupByConversation || m.inboxShown() || m.archive != nil {
 		return false
 	}
 	if m.listProjection {

@@ -47,7 +47,7 @@ func TestWorkerStartToolSchemasKeepTheirWireShape(t *testing.T) {
 		"list_worker_profiles":   "66ab8ed42a299808a964d5246b4bfab9e6f7dd1683d2eb29c40ba6a8f9b30dc1",
 		"remove_worker_profile":  "fcb14505ac395e4c55ae381b04c6b4d2431fd700350edf08b7374e45c757d007",
 		"restart_request":        "d3a41412729c401f8aacf2ceb7e37657503fa96e020f822253a0d2d71baf3706",
-		"list_workers":           "7c69a9161abe8cd1d8d2710823cd1f5398c4dd42d6deb440af232df4030112cd",
+		"list_workers":           "fd61c0ef79bdcc6669b116af0e5e6e9448639f8622b4e621b4ca556de005c9c1",
 		// Both responses include optional test-start fields on failures and tool groups.
 		"request_status": "09c8d59964ac6ab89448f95858b7fcc12c62ab7b3cd84cb9b3a1da9665d8da24",
 		"wait_for_reply": "5c630dd1a6d3c76ba03d810cd12342c7fbf0b7eec57873b11997932d735e8142",
