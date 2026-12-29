@@ -122,7 +122,9 @@ if [ -n "$unformatted" ]; then
 fi
 
 echo "== go vet"
-go vet ./...
+# Trim source paths for this check's builds. Keep the caller's GOFLAGS intact
+# for the checked-tree decision and for Go commands launched by test fixtures.
+go vet -trimpath ./...
 
 if $fast; then
 	exit 0
@@ -133,7 +135,7 @@ echo "== go test (all packages but ./integration)"
 # keep them from starving the timing tests of the other packages, which run
 # at the same moment. Give the growing core suite the same package deadline
 # as the integration suite; the individual tests retain their own deadlines.
-go test -count=1 -timeout 20m -parallel 8 $(go list ./... | grep -v '/integration$')
+go test -trimpath -count=1 -timeout 20m -parallel 8 $(go list ./... | grep -v '/integration$')
 
 echo "== go test ./integration"
 shards=${CHECK_INTEGRATION_SHARDS:-4}
@@ -144,11 +146,11 @@ esac
 # as a whole.
 tests=""
 if [ "$shards" -gt 1 ]; then
-	tests=$(go test -list '^Test' ./integration | grep '^Test' || true)
+	tests=$(go test -trimpath -list '^Test' ./integration | grep '^Test' || true)
 fi
 if [ -z "$tests" ]; then
 	# The package runs about ten minutes, longer than go test's default timeout.
-	go test -count=1 -timeout 20m ./integration
+	go test -trimpath -count=1 -timeout 20m ./integration
 else
 	scratch=$(mktemp -d)
 	# Job control gives every shard a process group of its own, so that an
@@ -168,7 +170,7 @@ else
 	# Every shard takes each shards-th test, so the slow tests spread out.
 	for ((shard = 0; shard < shards; shard++)); do
 		pattern=$(awk -v shards="$shards" -v shard="$shard" '(NR - 1) % shards == shard { names = names (names == "" ? "" : "|") $0 } END { print "^(" names ")$" }' <<<"$tests")
-		go test -count=1 -timeout 20m -run "$pattern" ./integration >"$scratch/shard-$shard.log" 2>&1 &
+		go test -trimpath -count=1 -timeout 20m -run "$pattern" ./integration >"$scratch/shard-$shard.log" 2>&1 &
 		pids[shard]=$!
 	done
 	failed=false

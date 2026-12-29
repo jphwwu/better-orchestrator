@@ -346,11 +346,11 @@ func TestShardedIntegrationTestsFailTheCheckWithTheShardLog(t *testing.T) {
 	f := newCheckFixture(t)
 	f.write(filepath.Join(f.tools, "tests"), "TestOne\nTestTwo\nTestThree\nTestFour\nTestFive\n", 0o644)
 	wantCalls := []string{
-		"test -list ^Test ./integration",
-		"test -count=1 -timeout 20m -run ^(TestOne|TestFive)$ ./integration",
-		"test -count=1 -timeout 20m -run ^(TestTwo)$ ./integration",
-		"test -count=1 -timeout 20m -run ^(TestThree)$ ./integration",
-		"test -count=1 -timeout 20m -run ^(TestFour)$ ./integration",
+		"test -trimpath -list ^Test ./integration",
+		"test -trimpath -count=1 -timeout 20m -run ^(TestOne|TestFive)$ ./integration",
+		"test -trimpath -count=1 -timeout 20m -run ^(TestTwo)$ ./integration",
+		"test -trimpath -count=1 -timeout 20m -run ^(TestThree)$ ./integration",
+		"test -trimpath -count=1 -timeout 20m -run ^(TestFour)$ ./integration",
 	}
 
 	output := f.command(f.root, "scripts/check.sh")
@@ -372,7 +372,7 @@ func TestShardedIntegrationTestsFailTheCheckWithTheShardLog(t *testing.T) {
 	}
 	f.assertIntegrationCalls(wantCalls...)
 	for _, want := range []string{
-		"integration shard 2 of 4 FAILED:\nshard log: test -count=1 -timeout 20m -run ^(TestTwo)$ ./integration",
+		"integration shard 2 of 4 FAILED:\nshard log: test -trimpath -count=1 -timeout 20m -run ^(TestTwo)$ ./integration",
 		"integration shard 1 of 4: ok",
 		"integration shard 3 of 4: ok",
 		"integration shard 4 of 4: ok",
@@ -400,7 +400,7 @@ func TestIntegrationCheckRunsInOneProcess(t *testing.T) {
 	f.write(filepath.Join(f.tools, "tests"), "TestOne\nTestTwo\n", 0o644)
 
 	f.command(f.root, "scripts/check.sh")
-	f.assertIntegrationCalls("test -count=1 -timeout 20m ./integration")
+	f.assertIntegrationCalls("test -trimpath -count=1 -timeout 20m ./integration")
 }
 
 // An interrupted check ends its shards instead of leaving them running.

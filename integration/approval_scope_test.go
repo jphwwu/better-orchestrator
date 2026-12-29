@@ -95,7 +95,7 @@ func runIntegrationTests(m *testing.M) int {
 	defer os.RemoveAll(root)
 
 	suiteBinary = filepath.Join(root, "better-orchestrator")
-	build := exec.Command("go", "build", "-o", suiteBinary, "./cmd/better-orchestrator")
+	build := exec.Command("go", "build", "-trimpath", "-o", suiteBinary, "./cmd/better-orchestrator")
 	build.Dir = ".."
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {

@@ -775,7 +775,7 @@ Read `acceptance.execution_scope` in `changes` or MCP `request_changes`, or pres
 
 Run the commands you give as checks once yourself in an empty worktree first if you are unsure they work offline in the host sandbox: a check that always fails keeps every writer from reaching its review.
 
-**Pushing Better Orchestrator itself.** The pre-push hook can reuse a [full check](reference.md#build-and-run) when Git reports an ignored, registered worktree under a directory that Go skips for `./...`, such as `.claude/worktrees/`. Ignored Go files in the checkout itself still require a fresh check.
+**Pushing Better Orchestrator itself.** Project checks use Go's build cache as described under [Project checks](reference.md#project-checks). The pre-push hook can reuse a full check when Git reports an ignored, registered worktree under a directory that Go skips for `./...`, such as `.claude/worktrees/`. Ignored Go files in the checkout itself still require a fresh check.
 
 ### Set required cases before a writer starts
 

@@ -56,7 +56,9 @@ func buildDeliveryRevision(name, revision string) (string, error) {
 		return "", fmt.Errorf("unpack %s: %v\n%s", revision, err, output)
 	}
 	path := filepath.Join(directory, "better-orchestrator-"+name)
-	build := exec.Command("go", "build", "-o", path, "./cmd/better-orchestrator")
+	// Each suite extracts the same revision into a different temporary directory.
+	// Use module-relative source paths so Go can reuse the package archives.
+	build := exec.Command("go", "build", "-trimpath", "-o", path, "./cmd/better-orchestrator")
 	build.Dir = source
 	if output, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s: %v\n%s", revision, err, output)

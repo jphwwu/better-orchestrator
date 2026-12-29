@@ -21,7 +21,7 @@ func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testin
 	mcp := connectMCP(h)
 
 	candidate := filepath.Join(dir, "candidate")
-	build := exec.CommandContext(h.context, "go", "build", "-buildvcs=false", "-o", candidate, "./cmd/better-orchestrator")
+	build := exec.CommandContext(h.context, "go", "build", "-trimpath", "-buildvcs=false", "-o", candidate, "./cmd/better-orchestrator")
 	build.Dir = ".."
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the fake installer's candidate: %v\n%s", err, output)
