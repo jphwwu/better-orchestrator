@@ -15,6 +15,7 @@ A shared MCP registration ends in `mcp --shared`; the CLI and TUI can access its
 
 ## Start a worker
 
+- During the [feedback week](#required-feedback-during-the-practice-week), include the feedback request in every worker brief, including follow-ups.
 - Use `read-only` for inspection and reviews, `writing` for changes. Choose the installed runtime, model and reasoning level that fit the task and the user's preferences. Claude Code uses its configured model and effort. Other runtimes accept supported model IDs; consult `models --runtime RUNTIME` when needed. Check the receipt and status to verify the selected runtime and model.
 - Put the actual task, acceptance criteria, constraints, repository context and observable finish condition into the request. Name a common conversation or run label for related workers. Split independent changes by files or dependency when parallel execution helps.
 - A writing worker works in an isolated Git worktree and normally commits there. Tell it the base, commit convention and targeted tests. Supply `--check COMMAND` for host checks with no worktree modifications. A worker cannot push; review its changes and handle integration under the repository's rules.
@@ -41,14 +42,19 @@ Use `wait REQUEST_ID` (`wait_for_reply`) after starting or submitting work. Pass
 - `cancel WORKER_ID` stops work safely under the worker's role and commit settings. A restart is a side-effecting operation that may hand the worktree to a new worker. If its response is lost, inspect the original request's `restarted_as` before trying anything again.
 - Handle pending questions and approvals in the TUI or with the supported answer tool. Secret questions and approvals stay with the user. If a wait reports a stall, inspect whether it is genuinely stuck and decide to keep waiting, steer, cancel or restart.
 
-## Optional one-week feedback check
+## Required feedback during the practice week
 
-Only collect feedback when the user requests it. Use the agreed time window and a private local log outside the repository. In each new task during that window, ask the worker for a brief note about what helped, caused friction or required a workaround in Better Orchestrator. Use the existing reply. Do not start extra workers or spend additional credits to collect feedback.
+From 2026-12-29 19:00 until 2027-01-05 19:00 Europe/Berlin, every coordinating conversation using this skill must collect local feedback automatically, across all projects. Do not wait for a separate request. Stop collecting at the end of the window.
+
+Ask each worker to include one brief observation about using Better Orchestrator in its normal reply. Ask what helped, caused friction or required a workaround, or whether the worker noticed no friction. Do not launch extra workers or send follow-ups just to obtain feedback.
+
+Use the conversation's existing private feedback log if one is configured. Otherwise create `$HOME/.better-orchestrator-feedback/YYYY-MM-DD/<conversation-id>.md` on this machine, using the start date and an opaque identifier. If no conversation ID is available, use the first request ID. Reuse this file across turns, including after midnight. Keep the directory and file accessible only to the current user.
 
 - For each new receipt in this conversation, append `BO-WEEK request_ID worker pending` with the actual `request_id`. Include private sessions, parallel starts, retries and queued follow-ups. A repeated delivery or a message sent into the same running request keeps the original entry.
 - When handling the result, append a final line for the same ID. Replace `pending` with `noted` followed by a short anonymized observation, `clear` if the worker explicitly reported no friction, or `missing` if it gave no feedback. A successful task alone says nothing about the experience.
 - Record direct observations from the coordinator or user separately, replacing `worker` with `coordinator` or `user`. Before ending the turn, check that each finished request has a final entry. Count each request once per source, using the final entry.
-- Keep prompts, replies, credentials and project details out of the log. Stop at the agreed end time. Do not publish the notes, open issues or change the product as part of this check.
+- Summarize feedback and any gaps for the user alongside the task result. Include the local log path. If writing fails, report that failure and the anonymized summary in the conversation. Never claim the entry was saved.
+- Keep prompts, raw replies, credentials and project details out of the log. Keep the notes on this machine. Do not publish them, open issues or change the product as part of this check.
 
 ## Inspect, integrate and close
 
