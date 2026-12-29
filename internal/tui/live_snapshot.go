@@ -128,6 +128,7 @@ func (m model) updateLiveSnapshot(msg snapshotMessage) (tea.Model, tea.Cmd) {
 	wasEmpty := m.sessionEmpty
 	m.sessionEmpty = msg.err == nil && msg.view != nil && msg.view.NoLiveWorkers
 	if msg.err != nil {
+		m.clearConversationChecks()
 		return m, next
 	}
 	if m.sessionEmpty && !wasEmpty {
@@ -138,6 +139,9 @@ func (m model) updateLiveSnapshot(msg snapshotMessage) (tea.Model, tea.Cmd) {
 		opened := openOldest && m.openOldestApproval()
 		m.unchangedUI = !hadError && wasEmpty == m.sessionEmpty && !rescoped && !opened
 		return m, tea.Batch(m.refreshChangeCounts(), next)
+	}
+	if msg.view != nil && msg.view.Reset {
+		m.clearConversationChecks()
 	}
 	m.liveView = msg.view
 	m.noticeClosedWorkers(m.data.Workers, msg.data)

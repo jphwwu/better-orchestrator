@@ -18,6 +18,7 @@ type worktreeReview struct {
 	err          error
 	offset       int
 	load         *worktreeChangesLoad
+	checkTarget  conversationCheckTarget
 	holdObserved bool
 	github       githubPRReview
 }
@@ -76,8 +77,11 @@ func (m *model) loadWorktreeChanges() tea.Cmd {
 	load := &worktreeChangesLoad{workerID: m.changes.workerID}
 	m.changes.load, m.changes.err = load, nil
 	m.changes.holdObserved = false
-	requestID := m.data.Workers[m.selected].LatestRequestID
-	finished := m.data.Workers[m.selected].Role == "writing" && core.RequestFinished(m.data.Requests[requestID].Status)
+	worker := m.data.Workers[m.selected]
+	delete(m.checkDifferences, worker.ID)
+	m.changes.checkTarget = m.conversationCheckTarget(worker)
+	requestID := worker.LatestRequestID
+	finished := worker.Role == writingRole && core.RequestFinished(m.data.Requests[requestID].Status)
 	client, parent := m.client, m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 15*time.Second)

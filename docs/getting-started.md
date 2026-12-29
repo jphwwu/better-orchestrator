@@ -82,6 +82,8 @@ After the worker finishes, press F10 to see the branch, changes and evidence. Pr
 
 Better Orchestrator runs the check in the writer's worktree after the task. Look at **Acceptance** in F10 and `acceptance.ready` in `changes`. Even a `completed` request can be blocked.
 
+In the conversation, **Check · passed · historical** identifies the request and revision that passed. Press **F10**, then **R**, to inspect current acceptance. [Check and acceptance evidence](coordinating-agent.md#failed-steps)
+
 - **Check passed (revision verified)** means the check passed on the current revision. With no other blockers, F10 shows **Acceptance · ready for manual decision** and `acceptance.ready` is `true`.
 - **Check failed** means the command failed, for example because the heading is missing. F10 shows **Acceptance · blocked** and `changes` lists `check failed` in `acceptance.blockers`. Ask the same writer to fix the README and commit the fix. The service runs the check again after that follow-up.
 - **Check missing** also blocks acceptance. If the blocker is `check missing`, ask the writer to inspect the final commit in a new request to run the configured check again. If it is `no check configured`, start a new writing worker with the check from step 2 and `--base WORKER_BRANCH` (MCP `base`) set to the original branch. Ask it to inspect the final commit without editing files.

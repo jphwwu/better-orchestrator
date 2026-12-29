@@ -73,6 +73,7 @@ type model struct {
 	decisionExpired    string
 	cleanup            *cleanupReview
 	changes            *worktreeReview
+	checkDifferences   map[string]conversationCheckTarget
 	rename             *renameDialog
 	restart            *restartDialog
 	dismiss            *dismissDialog
@@ -457,6 +458,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.changes.err, m.changes.load = msg.err, nil
 			if msg.err == nil {
 				m.rememberChangeCount(m.changes.workerID, msg.data)
+				m.rememberConversationCheckDifference(msg.inspection)
 			}
 		}
 	case githubPRMessage:
@@ -578,6 +580,7 @@ func (m *model) applySnapshot(data core.Snapshot) {
 		}
 	}
 	m.data = data
+	m.reconcileConversationChecks()
 	m.reconcileSendNow()
 	m.clearUnavailableCloseConfirmation()
 	m.selected = min(m.selected, max(0, len(m.data.Workers)-1))
@@ -603,8 +606,13 @@ func (m *model) applySnapshot(data core.Snapshot) {
 			m.changes = nil
 		} else if worker := m.data.Workers[m.selected]; worker.ID != m.changes.workerID || worker.Closed || worker.WorktreeRemoved {
 			m.changes = nil
-		} else if worker.WorktreeHold != "" {
-			m.changes.holdObserved = true
+		} else {
+			if worker.WorktreeHold != "" {
+				m.changes.holdObserved = true
+			}
+			if m.changes.checkTarget != m.conversationCheckTarget(worker) {
+				m.changes.checkTarget = conversationCheckTarget{}
+			}
 		}
 	}
 	if m.changes == nil && m.decisionInspection.back == decisionDiff {
@@ -628,6 +636,7 @@ func (m *model) updateSessions(tabs []sessionTab) {
 	m.sessions = tabs
 	if tab, ok := m.currentTab(); ok {
 		if (m.client == nil) != (tab.client == nil) {
+			m.clearConversationChecks()
 			m.client, m.err, m.liveView = tab.client, nil, tab.view
 			m.sessionEmpty = false
 			m.modelPicker, m.rename, m.dismiss = nil, nil, nil
@@ -677,6 +686,7 @@ func (m *model) switchSession(id string) {
 	}
 	m.current, m.client, m.err, m.liveView = id, nil, nil, nil
 	m.sessionEmpty = false
+	m.clearConversationChecks()
 	m.setupOffset = 0
 	m.data, m.selected, m.offset, m.hidden = core.Snapshot{}, 0, 0, 0
 	m.selectedNative = ""
@@ -1498,7 +1508,7 @@ func (m model) renderHistory(width int) historyView {
 			view.add(target, m.messageLines(request.Reply, width, replyStyle, roots, raw)...)
 		}
 
-		for _, line := range checkLines(request.Check) {
+		for _, line := range m.conversationCheckLines(worker, requestID, request.Check) {
 			view.add(lineTarget{}, wrapStyled(clean(line), width, s.text)...)
 		}
 

@@ -16,6 +16,8 @@ import (
 type SnapshotView struct {
 	Data          core.Snapshot
 	NoLiveWorkers bool
+	// Reset reports that this refresh replaced the previous service snapshot.
+	Reset bool
 
 	revision string
 	worker   string
@@ -97,6 +99,7 @@ func (view SnapshotView) apply(update core.TUISnapshotDelta, worker string, outp
 	if update.Reset {
 		view = SnapshotView{}
 	}
+	view.Reset = update.Reset
 	if update.Revision != "" {
 		view.revision = update.Revision
 		view.NoLiveWorkers = update.NoLiveWorkers
