@@ -64,7 +64,7 @@ func TestSuccessfulRetryShowsTheResultAndSeparatelyKeepsTheOldFailure(t *testing
 					}
 					sections := m.workerSections()
 					if grouping == local.GroupByState && (sections[0].waiting != 1 || sections[0].markers[failureAttention] != 1 || sections[0].markers[replyAttention] != 1) {
-						t.Errorf("Needs you does not count the worker and both unread results: %+v", sections[0])
+						t.Errorf("Unread results does not count the worker and both unread results: %+v", sections[0])
 					}
 
 					m = shortcut(m, tea.KeyF3)
@@ -98,8 +98,12 @@ func TestRetryHistoryPreservesWorkingAndDecisionStates(t *testing.T) {
 	for _, test := range []struct {
 		status string
 		want   workerState
+		list   workerListState
 	}{
-		{"working", stateWorking}, {"queued", stateWorking}, {"awaiting approval", stateNeedsYou}, {"awaiting answer", stateNeedsYou},
+		{"working", stateWorking, unreadResults},
+		{"queued", stateWorking, unreadResults},
+		{"awaiting approval", stateNeedsYou, needsYou},
+		{"awaiting answer", stateNeedsYou, unknownRecipient},
 	} {
 		worker := m.data.Workers[0]
 		worker.Status = test.status
@@ -107,8 +111,9 @@ func TestRetryHistoryPreservesWorkingAndDecisionStates(t *testing.T) {
 		if got := m.workerState(worker); got != test.want {
 			t.Errorf("%s: state = %v, want %v", test.status, got, test.want)
 		}
-		if sections := m.workerSections(); sections[0].waiting != 1 || sections[0].markers[failureAttention] != 1 {
-			t.Errorf("%s: the old failure is missing from Needs you: %+v", test.status, sections[0])
+		if section := m.workerSections()[0]; section.label != stateLabels[test.list] ||
+			section.waiting != 1 || section.markers[failureAttention] != 1 {
+			t.Errorf("%s: the worker and its old failure need to appear under %q: %+v", test.status, stateLabels[test.list], section)
 		}
 	}
 

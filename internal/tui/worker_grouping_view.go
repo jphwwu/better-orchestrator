@@ -31,8 +31,10 @@ func (m model) sectionHeading(section workerSection, width int) string {
 
 	if section.key.mode == local.GroupByState {
 		labelStyle = labelStyle.Foreground(section.stateColor(s))
-		if m.foldedSections[section.key] && section.waiting > 0 {
-			counts = labelStyle.Render(section.attentionMarkers()+" ") + counts
+		if m.foldedSections[section.key] || section.key.value == stateLabels[unreadResults] {
+			if markers := section.attentionMarkers(); markers != "" {
+				counts = labelStyle.Render(markers+" ") + counts
+			}
 		}
 	}
 
@@ -53,8 +55,10 @@ func (m model) sectionHeading(section workerSection, width int) string {
 
 func (section workerSection) stateColor(s *theme) lipgloss.TerminalColor {
 	switch section.key.value {
-	case stateLabels[needsYou]:
+	case stateLabels[needsYou], stateLabels[needsCoordinator], stateLabels[unknownRecipient]:
 		return stateNeedsYou.color(s)
+	case stateLabels[unreadResults]:
+		return stateReplyUnread.color(s)
 	case stateLabels[working]:
 		return stateWorking.color(s)
 	case stateLabels[unknownStatus]:
@@ -87,7 +91,10 @@ func (section workerSection) countLabels(s *theme, compact bool) string {
 	add(section.working, stateWorking.glyph(), "working", stateWorking.color(s))
 	markers := section.attentionMarkers()
 
-	label := "need you"
+	label := "need attention"
+	if section.waiting == 1 {
+		label = "needs attention"
+	}
 	if markers == "•" {
 		label = "replies"
 		if section.waiting == 1 {

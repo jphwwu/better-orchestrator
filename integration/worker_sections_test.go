@@ -56,7 +56,7 @@ func TestConversationSectionsThroughCLIAndTerminal(t *testing.T) {
 	}
 	cycle("▾ Night run")
 	terminal.expect(ctx, t, "project-two-worker")
-	cycle("Needs you")
+	cycle("Unread results")
 	cycle("project-one-worker")
 	cycle("▸ project-one")
 }

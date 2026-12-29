@@ -118,7 +118,7 @@ func TestUnknownWorkerStatusIsShownInEveryGroupingAndTheFilter(t *testing.T) {
 			if last.label != "Unknown status" || len(last.workers) != 1 {
 				t.Errorf("state view: last section = %q with %d workers", last.label, len(last.workers))
 			}
-			if got, want := m.compactWorkerRows(), workerEntryRows+stateSections+1; got != want {
+			if got, want := m.compactWorkerRows(), workerEntryRows+4; got != want {
 				t.Errorf("state view: rows = %d, want %d", got, want)
 			}
 		case local.GroupByConversation, local.GroupByRun:
@@ -141,10 +141,10 @@ func TestStateViewWithoutAnUnknownStatusKeepsItsThreeSections(t *testing.T) {
 	m := oneWorkerModel("ready", core.Request{Status: "completed", Reply: "Done.", ResultRead: true})
 	m.settings = &local.TUISettings{WorkerGrouping: local.GroupByState}
 
-	if sections := m.workerSections(); len(sections) != stateSections {
+	if sections := m.workerSections(); len(sections) != 3 {
 		t.Fatalf("sections = %+v", sections)
 	}
-	if got, want := m.compactWorkerRows(), workerEntryRows+stateSections; got != want {
+	if got, want := m.compactWorkerRows(), workerEntryRows+3; got != want {
 		t.Fatalf("rows = %d, want %d", got, want)
 	}
 }
@@ -208,8 +208,12 @@ func TestQuestionsAndApprovalsStayFirstForAnUnknownStatus(t *testing.T) {
 			if got := m.workerState(m.data.Workers[0]); got != stateNeedsYou {
 				t.Errorf("status %q with %s: state = %v, want needs you", status, name, got)
 			}
-			if section, _ := m.listStateOf(m.data.Workers[0]); section != needsYou {
-				t.Errorf("status %q with %s: section = %v", status, name, section)
+			want := needsYou
+			if name == "question" {
+				want = unknownRecipient
+			}
+			if section, _ := m.listStateOf(m.data.Workers[0]); section != want {
+				t.Errorf("status %q with %s: section = %q, want %q", status, name, stateLabels[section], stateLabels[want])
 			}
 			if !slices.Contains(footerActions(m), "review") {
 				t.Errorf("status %q with %s: the footer lacks review", status, name)

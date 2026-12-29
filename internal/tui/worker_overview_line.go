@@ -34,10 +34,18 @@ func (m model) hasWorkerOverview() bool {
 }
 
 func (m model) workerOverview() workerOverviewCounts {
-	counts := workerOverviewCounts{partial: !m.discovered || m.attentionCoverageMissing()}
+	return m.workerOverviewFor("")
+}
+
+func (m model) workerOverviewFor(sessionID string) workerOverviewCounts {
+	counts := workerOverviewCounts{partial: !m.discovered || m.discoverErr != nil || m.err != nil ||
+		sessionID == "" && m.discoverIncomplete}
 	type conversation struct{ session, owner string }
 	conversations := make(map[conversation]bool)
 	for _, tab := range m.sessions {
+		if sessionID != "" && tab.info.ID != sessionID {
+			continue
+		}
 		if m.discoverErr != nil || tab.info.ID == m.current && m.err != nil {
 			continue
 		}
@@ -142,7 +150,14 @@ func (c *workerOverviewCounts) addWorker(tab sessionTab, data core.Snapshot, wor
 }
 
 func (m model) workerOverviewLine() string {
-	counts := m.workerOverview()
+	scope, sessionID := "All tabs", ""
+	if m.requested != "" {
+		if m.current == "" {
+			return ""
+		}
+		scope, sessionID = "Current tab", m.current
+	}
+	counts := m.workerOverviewFor(sessionID)
 	if counts.agents == 0 && !counts.partial {
 		return ""
 	}
@@ -155,12 +170,18 @@ func (m model) workerOverviewLine() string {
 		}
 	}
 	activity := fmt.Sprintf("%d active %d quiet", counts.active, counts.quiet)
-	questions := fmt.Sprintf("%d coord", counts.coordinator)
-	if counts.unassigned > 0 {
-		questions += fmt.Sprintf(" %d unknown", counts.unassigned)
+	questions := ""
+	if counts.coordinator > 0 {
+		questions = fmt.Sprintf("%d coord", counts.coordinator)
 	}
-	checks := fmt.Sprintf("%d check ✕", counts.failedChecks)
-	wide := []string{coverage, countLabel(counts.sessions, "session"), countLabel(counts.agents, "agent"), activity}
+	if counts.unassigned > 0 {
+		questions = strings.TrimSpace(questions + fmt.Sprintf(" %d unknown", counts.unassigned))
+	}
+	checks := ""
+	if counts.failedChecks > 0 {
+		checks = fmt.Sprintf("%d check ✕", counts.failedChecks)
+	}
+	wide := []string{scope, coverage, countLabel(counts.sessions, "session"), countLabel(counts.agents, "agent"), activity}
 	if counts.questions > 0 {
 		wide = append(wide, countLabel(counts.questions, "question"))
 	}
@@ -174,10 +195,10 @@ func (m model) workerOverviewLine() string {
 		wide = append(wide, countLabel(counts.failedChecks, "failed check"))
 	}
 	wide = append(wide, personal)
-	compact := []string{coverage,
+	compact := []string{scope, coverage,
 		countLabel(counts.sessions, "session") + " " + countLabel(counts.agents, "agent"),
 		activity, questions, checks, personal}
-	narrow := []string{coverage, fmt.Sprintf("%ds %da", counts.sessions, counts.agents), activity, questions, checks, personal}
+	narrow := []string{scope, coverage, fmt.Sprintf("%ds %da", counts.sessions, counts.agents), activity, questions, checks, personal}
 	for _, labels := range [][]string{wide, compact, narrow} {
 		var line []string
 		for _, label := range labels {
@@ -190,9 +211,9 @@ func (m model) workerOverviewLine() string {
 		}
 	}
 	if counts.partial {
-		return " Partial overview · " + personal
+		return " " + scope + " · Partial · " + personal
 	}
-	return fmt.Sprintf(" %d sessions · %d agents · %s", counts.sessions, counts.agents, personal)
+	return fmt.Sprintf(" %s · %ds %da · %s", scope, counts.sessions, counts.agents, personal)
 }
 
 func countLabel(count int, singular string) string {

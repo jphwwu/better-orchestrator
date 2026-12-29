@@ -307,7 +307,10 @@ func TestSectionCloseDismissesWithoutClosingAnyWorker(t *testing.T) {
 			if m.closeConfirmation != nil {
 				t.Fatal("dismissal left the close dialog ready to confirm")
 			}
-			find(t, m, "Workers · by run")
+			if m.workerGrouping() != local.GroupByRun {
+				t.Fatal("dismissal changed the worker grouping")
+			}
+			find(t, m, "Tab better-")
 			if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil {
 				t.Fatal("Enter still issued a request after dismissal")
 			}

@@ -75,7 +75,7 @@ func (state workerState) styled(s *theme) string {
 
 // stateOf classifies a worker of any session from that session's snapshot.
 // It is the one classifier of a worker's state; the worker list's coarser
-// sections (listState) and the busy check (busyWorker) derive from it.
+// sections and the busy check (busyWorker) use the same classification.
 func (m model) stateOf(sessionID string, data core.Snapshot, worker core.Worker) workerState {
 	return classify(data, worker, countAttention(m.workerAttention(sessionID, data, worker)))
 }

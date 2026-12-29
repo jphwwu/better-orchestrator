@@ -216,7 +216,7 @@ func TestWorkerOverviewDoesNotGiveAllClearForPartialData(t *testing.T) {
 		t.Fatalf("complete overview = %+v, want %+v", got, want)
 	}
 	line := m.workerOverviewLine()
-	for _, part := range []string{"3 sessions", "6 agents", "3 active", "1 quiet", "1 coord", "1 check ✕", "0 for you"} {
+	for _, part := range []string{"All tabs", "3s 6a", "3 active", "1 quiet", "1 coord", "1 check ✕", "0 for you"} {
 		if !strings.Contains(line, part) {
 			t.Errorf("overview %q lacks %q", line, part)
 		}
