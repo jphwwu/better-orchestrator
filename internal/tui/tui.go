@@ -121,6 +121,8 @@ type model struct {
 	expandedGroups  map[toolGroupKey]bool
 	expandedRefuted map[string]bool
 	followGroup     bool
+	historySections map[historySectionKey]historySectionMode
+	historyAnchor   historyAnchor
 
 	// clock fixes the time shown in the demo and in tests.
 	clock func() time.Time
@@ -818,6 +820,7 @@ var mainKeyActions = map[string]string{
 	"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+g": "fold", "ctrl+t": "toggle-raw",
 	"ctrl+e": "details", "ctrl+l": "inbox", "ctrl+x": "close-failed", "alt+x": "close-finished", "ctrl+w": "copy-reply",
 	"alt+d": "dismiss-finding", "alt+h": "help", "alt+v": "toggle-compact",
+	"alt+1": "history-prompt", "alt+2": "history-timeline", "alt+3": "history-reasoning", "alt+4": "history-reply",
 	// ctrl+q is handled first in key(), in every view; the entry is here so
 	// that the help lists it and its click runs the action.
 	"ctrl+q": "mouse",
@@ -860,6 +863,7 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			"up": "up", "down": "down", "pgup": "pgup", "pgdown": "pgdown",
 			"ctrl+u": "pgup", "ctrl+d": "pgdown",
 			"ctrl+p": "group-prev", "ctrl+n": "group-next", "ctrl+o": "toggle-group", "ctrl+t": "toggle-raw",
+			"alt+1": "history-prompt", "alt+2": "history-timeline", "alt+3": "history-reasoning", "alt+4": "history-reply",
 		}
 		return m.archiveAction(actions[msg.String()])
 	}
@@ -1166,6 +1170,17 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 	}
 	if m.conversationLoading() && m.actionNeedsConversation(action) {
 		m.attentionNotice = loadingConversation
+		return m, nil
+	}
+	if section, ok := sectionActions[action]; ok {
+		if m.hasSelectedWorker() && !m.detailOpen() {
+			area := m.historyArea()
+			lines := m.historyLines(area.w)
+			if key, row := m.toggleVisibleHistorySection(section, lines, m.historyStart(lines), area.h); key.request != "" {
+				after := m.historyLines(area.w)
+				m.keepHistoryLine(after, after.sectionIndex(key), row)
+			}
+		}
 		return m, nil
 	}
 
@@ -1498,15 +1513,22 @@ type lineTarget struct {
 	pendingQuestion string
 	requestID       string
 	resultID        string
+	section         historySectionKey
+	sectionButton   bool
+	preview         bool
+	reasoningItem   toolGroupKey
 }
 
 type historyView struct {
 	text    []string
 	targets []lineTarget
 	focused int
+	section historySectionKey
+	preview bool
 }
 
 func (h *historyView) add(target lineTarget, lines ...string) {
+	target.section = h.section
 	h.text = append(h.text, lines...)
 	for range lines {
 		h.targets = append(h.targets, target)
@@ -1576,26 +1598,27 @@ func (m model) renderHistory(width int) historyView {
 	}
 
 	for _, requestID := range worker.RequestIDs {
-		request := m.data.Requests[requestID]
-		view.add(lineTarget{}, "")
-		senderStyle := lipgloss.NewStyle().Foreground(s.palette.coordinator).Bold(true)
-		if request.Sender == core.User {
-			senderStyle = lipgloss.NewStyle().Foreground(s.palette.user).Bold(true)
+		request, ok := m.historyRequest(worker.ID, requestID)
+		if !ok {
+			view.section = m.historyKey(worker.ID, requestID, historyPrompt)
+			view.add(lineTarget{}, s.muted.Render("Request details unavailable"))
+			continue
 		}
-		statusStyle := lipgloss.NewStyle().Foreground(s.statusColor(request.Status))
-		headerTarget := lineTarget{}
-		if request.HasResult() && request.Reply == "" && request.Error == "" {
-			headerTarget.resultID = requestID
+		view.section = historySectionKey{}
+		if !m.compactConversation() || requestID != worker.RequestIDs[0] {
+			view.add(lineTarget{}, "")
 		}
-		view.add(headerTarget, fit(senderStyle.Render(senderLabel(request.Sender))+statusStyle.Render(" · "+request.Status), width))
+		view.section = m.historyKey(worker.ID, requestID, historyPrompt)
+		m.promptSection(&view, request, width, roots, raw)
+
+		timeline := historyView{focused: -1}
 		if summary := request.CancelSummary(); summary != "" {
-			view.add(lineTarget{}, wrapStyled("Request "+summary, width, s.muted)...)
+			timeline.add(lineTarget{}, wrapStyled("Request "+summary, width, s.muted)...)
 		}
 		if note := request.WIPSummary(); note != "" {
-			view.add(lineTarget{}, wrapStyled(note, width, s.muted)...)
+			timeline.add(lineTarget{}, wrapStyled(note, width, s.muted)...)
 		}
-		view.add(lineTarget{}, m.messageLines(request.Task, width, senderStyle, roots, raw)...)
-		m.addToolGroups(&view, worker, requestID, request, focus, width)
+		m.addToolGroups(&timeline, worker, requestID, request, focus, width)
 
 		for _, approval := range request.Approvals {
 			summary := "◆ Approval " + approval.State + " · " + approval.Kind
@@ -1611,7 +1634,7 @@ func (m model) renderHistory(width int) historyView {
 			} else if approval.Result != "" {
 				summary += " · Result " + approval.Result
 			}
-			view.add(lineTarget{}, wrapStyled(summary, width, lipgloss.NewStyle().Foreground(s.statusColor(approval.State)))...)
+			timeline.add(lineTarget{}, wrapStyled(summary, width, lipgloss.NewStyle().Foreground(s.statusColor(approval.State)))...)
 		}
 
 		for _, question := range request.Questions {
@@ -1625,25 +1648,23 @@ func (m model) renderHistory(width int) historyView {
 					summary += " · " + oneLine(question.Prompts[0].Question)
 				}
 			}
-			view.add(target, wrapStyled(clean(summary), width, lipgloss.NewStyle().Foreground(s.statusColor(question.State)))...)
+			timeline.add(target, wrapStyled(clean(summary), width, lipgloss.NewStyle().Foreground(s.statusColor(question.State)))...)
 			for _, answer := range questionAnswerLines(question) {
-				view.add(target, wrapStyled(clean(answer), width, s.text)...)
+				timeline.add(target, wrapStyled(clean(answer), width, s.text)...)
 			}
 		}
 
-		unread := m.archive == nil && !request.ResultRead && !m.readResults[requestID]
-		if request.Reply != "" {
-			replyStyle := lipgloss.NewStyle().Foreground(s.palette.success).Bold(true)
-			label, target := "Worker reply", lineTarget{}
-			if request.HasResult() && request.Error == "" {
-				target.resultID = requestID
-				if unread {
-					label += " · unread"
-				}
+		if request.Status != "queued" || len(timeline.text) > 0 {
+			label := "History"
+			if len(timeline.text) == 0 && !m.hasSummary(requestID, request) && len(request.ToolGroups)+len(m.data.Thinking[requestID]) == 0 {
+				label += " · no recorded activity"
 			}
-			view.add(target, fit(replyStyle.Render(label), width))
-			view.add(target, m.messageLines(request.Reply, width, replyStyle, roots, raw)...)
+			m.addHistorySection(&view, historyTimeline, label, s.bold, timeline, 0, width, "")
+			m.reasoningSection(&view, requestID, width)
 		}
+		unread := m.archive == nil && !request.ResultRead && !m.readResults[requestID]
+		m.replySection(&view, requestID, request, width, roots, raw)
+		view.section = m.historyKey(worker.ID, requestID, historyReply)
 
 		for _, line := range m.conversationCheckLines(worker, requestID, request.Check) {
 			view.add(lineTarget{}, wrapStyled(clean(line), width, s.text)...)
@@ -1756,10 +1777,16 @@ func modelSettingLabel(value string) string {
 }
 
 func senderLabel(sender core.Sender) string {
-	if sender == core.User {
+	switch sender {
+	case core.User:
 		return "User"
+	case core.Coordinator:
+		return "Coordinating agent"
+	case core.ServiceActor:
+		return "Service"
+	default:
+		return "Sender unavailable"
 	}
-	return "Coordinating agent"
 }
 
 func (m model) historyStart(lines historyView) int {
@@ -1776,6 +1803,12 @@ func (m model) historyStart(lines historyView) int {
 	}
 	if m.followGroup && lines.focused >= 0 {
 		return min(maxStart, lines.focused)
+	}
+	if m.offset > 0 && m.hasSelectedWorker() {
+		key := m.historyKey(m.data.Workers[m.selected].ID, "", "")
+		if index := m.historyAnchor.start(lines, key); index >= 0 {
+			return min(maxStart, index)
+		}
 	}
 
 	return max(0, maxStart-m.offset)
@@ -1794,7 +1827,7 @@ func (m *model) scrollLines(delta int) {
 	if _, ok := m.selectedClaudeSubagent(); ok {
 		m.offset = next
 	} else {
-		m.offset = maxStart - next
+		m.rememberHistoryPosition(lines, next, next)
 	}
 
 	m.followGroup = false

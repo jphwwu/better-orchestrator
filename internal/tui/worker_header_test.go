@@ -245,6 +245,7 @@ func TestWorkerHeaderStaysVisibleWhenConversationScrolls(t *testing.T) {
 		request := m.data.Requests["r2"]
 		request.Reply = strings.Repeat("Output from the worker.\n", 40)
 		m.data.Requests["r2"] = request
+		m.historySections = map[historySectionKey]historySectionMode{m.historyKey("w1", "r2", historyReply): historyFull}
 
 		want := headerRow(m)
 		if !strings.Contains(want, "astra 6.2 medium · ! ▓▓▓▓▓░ 84%") {

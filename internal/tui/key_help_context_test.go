@@ -51,21 +51,27 @@ func wantHelp(t *testing.T, m model, entry string, fragments ...string) {
 	}
 }
 
-// readableHelp is everything the key help shows while paging through it,
-// without its frame and with its line breaks read as spaces.
-func readableHelp(m model) string {
+// pagedHelpRows returns the rendered rows reached with Page Down.
+func pagedHelpRows(m model) []string {
 	var rows []string
 	for {
-		for _, line := range screen(m) {
-			if inner, found := strings.CutPrefix(line, "│"); found {
-				rows = append(rows, strings.TrimSpace(strings.TrimSuffix(inner, "│")))
-			}
-		}
+		rows = append(rows, screen(m)...)
 		before := m.help.offset
 		if m = shortcut(m, tea.KeyPgDown); m.help.offset == before {
-			return strings.Join(strings.Fields(strings.Join(rows, " ")), " ")
+			return rows
 		}
 	}
+}
+
+// readableHelp reads the paged help without its frame or line breaks.
+func readableHelp(m model) string {
+	var rows []string
+	for _, line := range pagedHelpRows(m) {
+		if inner, found := strings.CutPrefix(line, "│"); found {
+			rows = append(rows, strings.TrimSpace(strings.TrimSuffix(inner, "│")))
+		}
+	}
+	return strings.Join(strings.Fields(strings.Join(rows, " ")), " ")
 }
 
 // sendKeys names the entries of the three send paths as the system writes

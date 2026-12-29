@@ -208,6 +208,16 @@ func (m model) archiveAction(action string) (tea.Model, tea.Cmd) {
 				view.offset = min(lines.focused, max(0, len(lines.text)-m.archiveHeight()))
 			}
 		}
+	default:
+		if section, ok := sectionActions[action]; ok && view.reading {
+			history := m.archivedHistoryModel()
+			lines := history.historyLines(m.archiveWidth())
+			key, row := history.toggleVisibleHistorySection(section, lines, m.archiveHistoryStart(len(lines.text)), m.archiveHeight())
+			if key.request != "" {
+				m.historySections = history.historySections
+				m.keepArchiveSection(history, key, row)
+			}
+		}
 	}
 
 	return m, nil
@@ -326,11 +336,25 @@ func (m model) clickArchive(y int) (tea.Model, tea.Cmd) {
 	history := m.archivedHistoryModel()
 	lines := history.historyLines(m.archiveWidth())
 	index := m.archiveHistoryStart(len(lines.text)) + row
-	if index < len(lines.targets) {
-		if group := lines.targets[index].group; group != (toolGroupKey{}) {
-			history.focusedGroups[group.workerID] = group
-			history.toggleGroup()
-		}
+	if index >= len(lines.targets) {
+		return m, nil
+	}
+	target := lines.targets[index]
+	switch {
+	case target.sectionButton:
+		history.toggleHistorySection(target.section, target.preview)
+		m.historySections = history.historySections
+		m.keepArchiveSection(history, target.section, row)
+	case target.group != (toolGroupKey{}):
+		history.focusedGroups[target.group.workerID] = target.group
+		history.toggleGroup()
 	}
 	return m, nil
+}
+
+func (m model) keepArchiveSection(history model, key historySectionKey, row int) {
+	after := history.historyLines(m.archiveWidth())
+	if index := after.sectionIndex(key); index >= 0 {
+		m.archive.offset = min(max(0, index-row), max(0, len(after.text)-m.archiveHeight()))
+	}
 }

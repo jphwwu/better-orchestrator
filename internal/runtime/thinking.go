@@ -10,6 +10,11 @@ type ThinkingUpdate struct {
 	Delta  string
 	Done   bool
 
+	// Summary identifies text the provider explicitly supplied as a summary.
+	Summary bool
+	// Withheld identifies a redacted item reported without text.
+	Withheld bool
+
 	// Message marks the item as a message of the worker, not reasoning: one
 	// the worker wrote before a later message or tool call, and which is not
 	// the request's reply. A runtime sends it complete (Text and Done) once

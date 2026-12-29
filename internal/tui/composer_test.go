@@ -290,7 +290,7 @@ func TestComposerUserEvidenceSurvivesFoldingAndLateContextLoss(t *testing.T) {
 		r.Status = status
 		m.data.Requests["r1"] = r
 		history := ansi.Strip(strings.Join(m.historyLines(75).text, "\n"))
-		if strings.Count(history, "User · confirmed late") != 1 || !strings.Contains(history, "check imports") || !strings.Contains(history, "Context lost") || !strings.Contains(history, "earlier") {
+		if strings.Count(history, "User · sent now · confirmed late") != 1 || !strings.Contains(history, "check imports") || !strings.Contains(history, "Context lost") || !strings.Contains(history, "earlier") {
 			t.Fatalf("%s evidence:\n%s", status, history)
 		}
 	}

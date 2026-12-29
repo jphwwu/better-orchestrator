@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
@@ -107,8 +108,9 @@ func (s *Service) newRequest(worker Worker, task string, sender Sender, submissi
 		cancelContext, cancel = context.WithCancel(context.Background())
 	}
 	request := &requestRun{
-		request: Request{Receipt: receipt, Reviewer: reviewer, Task: task, Sender: sender, Sequence: len(worker.RequestIDs) + 1, Status: queued},
-		done:    make(chan struct{}), cancelContext: cancelContext, cancel: cancel, steering: newSteering(),
+		request: Request{Receipt: receipt, Reviewer: reviewer, Task: task, Sender: sender,
+			Sequence: len(worker.RequestIDs) + 1, Status: queued, SubmittedAt: time.Now().UTC()},
+		done: make(chan struct{}), cancelContext: cancelContext, cancel: cancel, steering: newSteering(),
 	}
 	if worker.RunBudget == nil {
 		request.request.costOwner = &worker.WorkerOwner

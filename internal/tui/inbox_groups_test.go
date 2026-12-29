@@ -122,7 +122,13 @@ func TestInboxFlatViewHasNoHeadersAndKeepsStartOrder(t *testing.T) {
 	m := inboxGroupsModel(120, 60)
 	m.settings = &local.TUISettings{WorkerGrouping: local.GroupFlat}
 
-	assertAbsent(t, m, "▾ ", "▸ First", "▸ Second", "No conversation")
+	workers := m.geometry().workers
+	table := strings.Join(screen(m)[workers.y:workers.y+workers.h], "\n")
+	for _, header := range []string{"▾ ", "▸ First", "▸ Second", "No conversation"} {
+		if strings.Contains(table, header) {
+			t.Errorf("the flat Inbox shows worker section %q:\n%s", header, table)
+		}
+	}
 	assertOrder(t, m, "api", "docs", "unowned", "younger-working", "older-ready", "◐  unread", "younger-ready", "Claude subagents", "Explore")
 }
 

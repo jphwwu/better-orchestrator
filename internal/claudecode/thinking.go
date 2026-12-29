@@ -88,7 +88,7 @@ func (s *thinkingStream) startBlock(index int, block contentBlock) {
 	replay := thinkingReplay{s.messageID, block.Type}
 	s.streamed[replay] = append(s.streamed[replay], streamedThinkingBlock{itemID: itemID, index: index})
 	s.recordPosition(index, runtime.ThinkingAnchor{TurnID: s.turnID, ItemID: itemID})
-	s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: itemID, Delta: block.thinkingText(), Done: redacted})
+	s.observe(runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: itemID, Delta: block.thinkingText(), Done: redacted, Withheld: redacted})
 }
 
 func (s *thinkingStream) recordPosition(index int, anchor runtime.ThinkingAnchor) {
@@ -125,7 +125,8 @@ func (s *thinkingStream) completeBlock(messageID string, block contentBlock, con
 		match = slices.IndexFunc(pending, func(block streamedThinkingBlock) bool { return block.index == contentIndex })
 	}
 	if match < 0 || len(pending) == 0 {
-		return runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: s.nextItemID(), Delta: text, Done: true}, false
+		return runtime.ThinkingUpdate{TurnID: s.turnID, ItemID: s.nextItemID(), Delta: text,
+			Done: true, Withheld: block.Type == "redacted_thinking"}, false
 	}
 
 	streamed := pending[match]

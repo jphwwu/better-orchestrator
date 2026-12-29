@@ -37,6 +37,10 @@ func (m *model) jumpToTestSource() {
 	if run.RequestID != "" {
 		// The group sits in a folded summary until its request is expanded.
 		m.expandedGroups[summaryKey(key.workerID, run.RequestID)] = true
+		section := m.historyKey(key.workerID, run.RequestID, historyTimeline)
+		if m.historySections[section] == historyFolded {
+			m.historySections[section] = historyFull
+		}
 	}
 	m.focusedResult = ""
 	m.followGroup = true

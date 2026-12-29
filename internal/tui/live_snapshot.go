@@ -38,7 +38,8 @@ func (m model) conversationLoading() bool {
 
 func (m model) actionNeedsConversation(action string) bool {
 	switch action {
-	case "copy-reply", "dismiss-finding", "fold", "group-prev", "group-next", "toggle-group", "test-source", "changes":
+	case "copy-reply", "dismiss-finding", "fold", "group-prev", "group-next", "toggle-group", "test-source", "changes",
+		"history-prompt", "history-timeline", "history-reasoning", "history-reply":
 		return true
 	case "pgup", "pgdown":
 		return m.changes == nil && !m.detailOpen()
@@ -89,7 +90,10 @@ func (m model) openToolOutputs() []core.TUIToolKey {
 	worker := m.data.Workers[m.selected]
 	var keys []core.TUIToolKey
 	for _, id := range worker.RequestIDs {
-		request := m.data.Requests[id]
+		request, ok := m.historyRequest(worker.ID, id)
+		if !ok || m.historySections[m.historyKey(worker.ID, id, historyTimeline)] == historyFolded {
+			continue
+		}
 		if m.hasSummary(id, request) && !m.expandedGroups[summaryKey(worker.ID, id)] {
 			continue
 		}

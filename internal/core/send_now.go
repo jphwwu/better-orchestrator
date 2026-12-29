@@ -60,6 +60,18 @@ type SentNowMessage struct {
 	ConfirmedLate bool `json:"confirmed_late,omitempty"`
 }
 
+// SentNowForGroup links the confirmed message to the step recorded for it.
+func (r Request) SentNowForGroup(group ToolGroup) (SentNowMessage, bool) {
+	if group.Kind != sentNowKind || group.TurnID != "" {
+		return SentNowMessage{}, false
+	}
+	number, err := strconv.Atoi(strings.TrimPrefix(group.ItemID, "sent-now-"))
+	if err != nil || number < 1 || number > len(r.SentNow) || group.ItemID != "sent-now-"+strconv.Itoa(number) {
+		return SentNowMessage{}, false
+	}
+	return r.SentNow[number-1], true
+}
+
 // pendingSentNow pairs the recorded message with its request-local delivery ID.
 type pendingSentNow struct {
 	SentNowMessage

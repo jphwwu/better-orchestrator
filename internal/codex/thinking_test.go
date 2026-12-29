@@ -34,10 +34,10 @@ func TestCodexReasoningPrefersSummaryDeltasAndUsesTheCompletedSnapshot(t *testin
 	want := []runtime.ThinkingUpdate{
 		{TurnID: "turn", ItemID: "thought"},
 		{TurnID: "turn", ItemID: "thought", Delta: "Raw text"},
-		{TurnID: "turn", ItemID: "thought", Text: &empty, Delta: "First"},
+		{TurnID: "turn", ItemID: "thought", Text: &empty, Delta: "First", Summary: true},
 		{TurnID: "turn", ItemID: "thought"},
-		{TurnID: "turn", ItemID: "thought", Delta: "\n\nSecond"},
-		{TurnID: "turn", ItemID: "thought", Text: &final, Done: true},
+		{TurnID: "turn", ItemID: "thought", Delta: "\n\nSecond", Summary: true},
+		{TurnID: "turn", ItemID: "thought", Text: &final, Done: true, Summary: true},
 		{TurnID: "turn", ItemID: "hidden", Done: true},
 	}
 	if !reflect.DeepEqual(updates, want) {
