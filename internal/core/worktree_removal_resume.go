@@ -27,7 +27,7 @@ const (
 // branch is marked for deletion only for a close or a rejected start, never for
 // a restored worktree, and only while its tip is exactly the base commit or, for
 // a close, the inspected commit that origin/main holds.
-func newRemovalAcceptance(ctx context.Context, review cleanupReview, tree *Worktree, inspected CleanupPreview, token string) *removalAcceptance {
+func newRemovalAcceptance(ctx context.Context, review cleanupReview, tree *Worktree, inspected CleanupPreview, token string) (*removalAcceptance, error) {
 	accepted := &removalAcceptance{
 		Operation: rand.Text(), Authority: review.authority, Head: inspected.Head, Token: token,
 		Integrated: inspected.Integrated,
@@ -35,9 +35,11 @@ func newRemovalAcceptance(ctx context.Context, review cleanupReview, tree *Workt
 	if accepted.Authority == "" {
 		accepted.Authority = removalByCleanup
 	}
-	if tip, err := branchTip(ctx, review.worker.Repository, tree.Branch); err == nil {
-		accepted.BranchTip = tip
+	tip, err := branchTip(ctx, review.worker.Repository, tree.Branch)
+	if err != nil && review.authority == removalByClose {
+		return nil, fmt.Errorf("check branch tip before worktree removal: %w", err)
 	}
+	accepted.BranchTip = tip
 	if evidence, err := branchEvidence(tree.CommonDir, tree.Branch, accepted.BranchTip); err == nil {
 		accepted.BranchEvidence = evidence
 	}
@@ -48,7 +50,7 @@ func newRemovalAcceptance(ctx context.Context, review cleanupReview, tree *Workt
 			accepted.Integrated != "" && accepted.BranchTip == inspected.Head) &&
 		accepted.BranchEvidence != ""
 
-	return accepted
+	return accepted, nil
 }
 
 // branchTip returns the object ID of refs/heads/branch, or "" when it does not
@@ -189,6 +191,23 @@ func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree
 			return false, "the branch reflog holds commits that are no longer on it", nil
 		}
 	}
+	// Merged work is proven again, against origin/main as it is now, and the
+	// deletion fails if that ref moves before Git has locked both.
+	input := fmt.Sprintf("delete refs/heads/%s %s\n", tree.Branch, accepted.BranchTip)
+	if accepted.Integrated != "" {
+		origin, err := proveInOriginMain(ctx, tree.CommonDir, tree.BaseCommit, accepted.BranchTip)
+		if err != nil {
+			// A stopped probe says nothing about inclusion. Leave the step
+			// pending so a later close can check it again.
+			var exit *exec.ExitError
+			if cleanupContextError(ctx) != nil || errors.As(err, &exit) || errors.Is(err, exec.ErrWaitDelay) {
+				return false, "", fmt.Errorf("check origin/main for branch deletion: %w", err)
+			}
+			return false, "not merged into origin/main: " + err.Error(), nil
+		}
+		input += fmt.Sprintf("verify %s %s\n", originMain, origin)
+	}
+
 	stashed, err := branchStashed(ctx, repository, tree.Branch)
 	if err != nil {
 		return false, "", err
@@ -212,19 +231,12 @@ func removeAcceptedBranch(ctx context.Context, repository string, tree *Worktree
 	if reason := verify(); reason != "" {
 		return false, reason, nil
 	}
-	// Merged work is proven again, against origin/main as it is now, and the
-	// deletion fails if that ref moves before Git has locked both.
-	input := fmt.Sprintf("delete refs/heads/%s %s\n", tree.Branch, accepted.BranchTip)
-	if accepted.Integrated != "" {
-		origin, err := proveInOriginMain(ctx, tree.CommonDir, tree.BaseCommit, accepted.BranchTip)
-		if err != nil {
-			return false, "not merged into origin/main: " + err.Error(), nil
-		}
-		input += fmt.Sprintf("verify %s %s\n", originMain, origin)
+	if err := cleanupContextError(ctx); err != nil {
+		return false, "", fmt.Errorf("before branch deletion: %w", err)
 	}
 	command := gitCommand(ctx, tree.CommonDir, "--git-dir=.", "update-ref", "--no-deref", "--stdin")
 	command.Stdin = strings.NewReader(input)
-	_, err = readGitOutput(command, tree.CommonDir, []string{"update-ref", "--stdin"})
+	_, err = readGitOutput(command, tree.CommonDir, []string{"update-ref", "--no-deref", "--stdin"})
 	return err == nil, "", err
 }
 
@@ -252,9 +264,10 @@ func checkoutOfBranch(ctx context.Context, repository, branch, except string) (s
 // after its worktree, or returns "".
 func mergedBranchRefusal(ctx context.Context, repository string, tree *Worktree, accepted *removalAcceptance) string {
 	commonDir, err := gitOutput(ctx, repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err == nil {
-		commonDir, err = filepath.EvalSymlinks(commonDir)
+	if err != nil {
+		return "could not check the repository for branch deletion: " + err.Error()
 	}
+	commonDir, err = filepath.EvalSymlinks(commonDir)
 	if err != nil || commonDir != tree.CommonDir {
 		return "the repository no longer matches the recorded common Git directory"
 	}
@@ -325,6 +338,9 @@ func (s *Service) checkMergedUnchanged(ctx context.Context, review cleanupReview
 	}
 	origin, err := proveInOriginMain(ctx, tree.CommonDir, tree.BaseCommit, head)
 	if err != nil {
+		if cleanupContextError(ctx) != nil {
+			return fmt.Errorf("final check of origin/main: %w", err)
+		}
 		return fmt.Errorf("not merged into origin/main: %w", err)
 	}
 	if origin != accepted.Integrated {
@@ -336,16 +352,15 @@ func (s *Service) checkMergedUnchanged(ctx context.Context, review cleanupReview
 
 // finishRemovalBranch runs the branch step of an accepted removal and records
 // its outcome, as long as operation still owns the record.
-func (s *Service) finishRemovalBranch(ctx context.Context, worker Worker, removal worktreeRemoval) {
+func (s *Service) finishRemovalBranch(ctx context.Context, worker Worker, removal worktreeRemoval) error {
 	if !removal.Checked || removal.Failed {
-		return
+		return errors.New("no successful final worktree check was recorded")
 	}
 	tree := worker.Worktree
 	removed, kept, err := removeAcceptedBranch(ctx, worker.Repository, tree, removal.Accepted)
 	switch {
 	case err != nil:
-		log.Printf("worker %s: removed the worktree but kept its branch %s: %v", worker.ID, tree.Branch, err)
-		return
+		return fmt.Errorf("branch cleanup: %w", err)
 	case kept != "":
 		log.Printf("worker %s: kept its branch %s: %s", worker.ID, tree.Branch, kept)
 	}
@@ -355,8 +370,9 @@ func (s *Service) finishRemovalBranch(ctx context.Context, worker Worker, remova
 		record.BranchKept = kept
 	})
 	if err != nil {
-		log.Printf("worker %s: could not record the branch step of its removal: %v", worker.ID, err)
+		return fmt.Errorf("record the branch step: %w", err)
 	}
+	return nil
 }
 
 // resumeAcceptedRemovals runs once at service start. For every accepted
@@ -414,18 +430,25 @@ func (s *Service) resumeAcceptedRemoval(run *workerRun) {
 
 	ctx, cancel := context.WithTimeout(s.context, cleanupTimeout)
 	defer cancel()
+	if err := s.resumePendingBranch(ctx, run, worker, *removal); err != nil {
+		log.Printf("worker %s: could not confirm branch cleanup: %v", worker.ID, err)
+	}
+}
+
+// Both startup and a repeated close hold the removal reservation and have
+// matched a pending acceptance to this worker and its missing checkout.
+func (s *Service) resumePendingBranch(ctx context.Context, run *workerRun, worker Worker, removal worktreeRemoval) error {
 	if err := s.settleWorktree(ctx, run, nil); err != nil {
-		log.Printf("worker %s: kept its branch %s, because the worktree is not settled: %v", worker.ID, worker.Worktree.Branch, err)
-		return
+		return err
 	}
-	if _, err := os.Stat(worker.Repository); err == nil {
-		registered, err := worktreeRegisteredAt(ctx, worker.Repository, worker.Worktree.Path)
-		if err != nil || registered {
-			log.Printf("worker %s: kept its branch %s: Git still registers the worktree or could not be asked (%v)", worker.ID, worker.Worktree.Branch, err)
-			return
-		}
+	registered, err := worktreeRegisteredAt(ctx, worker.Repository, worker.Worktree.Path)
+	if err != nil {
+		return fmt.Errorf("check worktree registration: %w", err)
 	}
-	s.finishRemovalBranch(ctx, worker, *removal)
+	if registered {
+		return errors.New("Git still registers the worktree")
+	}
+	return s.finishRemovalBranch(ctx, worker, removal)
 }
 
 type removalPhaseKind int

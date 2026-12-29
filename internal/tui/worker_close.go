@@ -258,6 +258,10 @@ func closedWorktreeNotice(result core.CloseResult) string {
 	}
 
 	switch {
+	case result.CleanupUnconfirmed != "" && result.WorktreeRemoved:
+		return " · Worktree removed, branch unconfirmed" + ignored + " · " + oneLine(result.CleanupUnconfirmed)
+	case result.CleanupUnconfirmed != "":
+		return " · Cleanup unconfirmed · " + oneLine(result.CleanupUnconfirmed)
 	case result.WorktreeRemoved && result.BranchRemoved && ignored == "":
 		return " · Unchanged worktree and branch removed"
 	case result.WorktreeRemoved && result.BranchRemoved:

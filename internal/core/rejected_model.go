@@ -68,33 +68,34 @@ func (s *Service) removeUnchangedWorktree(ctx context.Context, run *workerRun, r
 	review.blocked = s.cleanupBlockerLocked(run, request)
 	s.mu.Unlock()
 
-	return s.removeReviewedWorktree(ctx, review)
+	token, kept := s.reviewForRemoval(ctx, review)
+	if kept != "" {
+		return kept
+	}
+	if _, err := s.removeInspectedWorktree(ctx, review, token); err != nil {
+		return strings.TrimPrefix(err.Error(), "worktree is no longer eligible: ")
+	}
+
+	return ""
 }
 
-// removeReviewedWorktree removes the worktree of review and its start branch
-// the way removeUnchangedWorktree does, for a review that is already set up.
-func (s *Service) removeReviewedWorktree(ctx context.Context, review cleanupReview) string {
+// reviewForRemoval takes the first of the two inspections for an automatic
+// removal. A refusal returns no token and explains what kept the worktree.
+func (s *Service) reviewForRemoval(ctx context.Context, review cleanupReview) (token, kept string) {
 	if review.blocked != "" {
-		return review.blocked
+		return "", review.blocked
 	}
 	if err := s.settleWorktree(ctx, review.run, review.running); err != nil {
-		return err.Error()
+		return "", err.Error()
 	}
 
 	preview, err := s.inspectReview(ctx, review)
 	if err != nil {
-		return "could not check it for changes: " + err.Error()
+		return "", "could not check it for changes: " + err.Error()
 	}
 	if preview.Blocked != "" {
-		return strings.ReplaceAll(preview.Blocked, "\n", "; ")
+		return "", strings.ReplaceAll(preview.Blocked, "\n", "; ")
 	}
 
-	if _, err := s.removeInspectedWorktree(ctx, review, preview.Token); err != nil {
-		return strings.TrimPrefix(err.Error(), "worktree is no longer eligible: ")
-	}
-
-	// The branch step ran inside the removal, under the saved acceptance: it
-	// goes only while the branch is still at its base commit, never for a
-	// restored worktree.
-	return ""
+	return preview.Token, ""
 }

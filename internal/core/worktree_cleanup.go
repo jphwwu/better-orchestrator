@@ -46,6 +46,8 @@ type CleanupResult struct {
 	Path    string `json:"path"`
 	Branch  string `json:"branch"`
 	Warning string `json:"warning,omitempty"`
+	// A failed Git removal may already have deleted part of the checkout.
+	removalStarted bool
 }
 
 type cleanupReview struct {
@@ -221,13 +223,17 @@ func (s *Service) RemoveWorktree(workerID, token string) (CleanupResult, error) 
 // reviewed, and only then removes it. Its refusals begin with "worktree is no
 // longer eligible". The caller keeps or deletes the start branch.
 func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupReview, token string) (CleanupResult, error) {
-	workerID := review.worker.ID
 	tree, err := s.reserveRemoval(ctx, review)
 	if err != nil {
 		return CleanupResult{}, err
 	}
 	defer s.releaseRemoval(tree.Path)
 
+	return s.removeReservedWorktree(ctx, review, tree, token)
+}
+
+func (s *Service) removeReservedWorktree(ctx context.Context, review cleanupReview, tree *Worktree, token string) (CleanupResult, error) {
+	workerID := review.worker.ID
 	if err := s.settleWorktree(ctx, review.run, review.running); err != nil {
 		return CleanupResult{}, fmt.Errorf("worktree is no longer eligible: %w", err)
 	}
@@ -260,7 +266,11 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 	}
 
 	// The acceptance is saved before any effect. If it cannot be saved, nothing runs.
-	record := worktreeRemoval{Worktree: *tree, Accepted: newRemovalAcceptance(ctx, review, tree, rechecked, token)}
+	accepted, err := newRemovalAcceptance(ctx, review, tree, rechecked, token)
+	if err != nil {
+		return CleanupResult{}, err
+	}
+	record := worktreeRemoval{Worktree: *tree, Accepted: accepted}
 	// Merged work loses its worktree only together with its branch, so the
 	// branch deletion must be possible before anything is accepted.
 	if record.Accepted.Integrated != "" {
@@ -286,11 +296,17 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 		if err := checkRemovalContent(ctx, tree, record.Accepted.Head); err != nil {
 			return err
 		}
+		if err := cleanupContextError(ctx); err != nil {
+			return fmt.Errorf("final worktree check: %w", err)
+		}
 		if err := s.updateWorktreeRemoval(review.worker, record.Accepted.Operation, func(current *worktreeRemoval) {
 			current.Checked = true
 			current.Accepted = record.Accepted
 		}); err != nil {
 			return fmt.Errorf("record final worktree check: %w", err)
+		}
+		if err := cleanupContextError(ctx); err != nil {
+			return fmt.Errorf("before Git worktree removal: %w", err)
 		}
 		record.Checked = true
 		_, err := gitOutput(ctx, tree.CommonDir, "--git-dir=.", "worktree", "remove", "--", tree.Path)
@@ -300,10 +316,11 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 		if err == nil {
 			err = errors.New("Cannot confirm worktree removal. Inspect the checkout and its Git registration before retrying cleanup")
 		}
+		failed := CleanupResult{removalStarted: record.Checked}
 		if saveErr := s.updateWorktreeRemoval(review.worker, record.Accepted.Operation, func(current *worktreeRemoval) { current.Failed = true }); saveErr != nil {
-			return CleanupResult{}, errors.Join(err, fmt.Errorf("record failed worktree removal: %w", saveErr))
+			return failed, errors.Join(err, fmt.Errorf("record failed worktree removal: %w", saveErr))
 		}
-		return CleanupResult{}, err
+		return failed, err
 	}
 
 	s.mu.Lock()
@@ -312,12 +329,20 @@ func (s *Service) removeInspectedWorktree(ctx context.Context, review cleanupRev
 
 	result := CleanupResult{Path: tree.Path, Branch: tree.Branch}
 	record.Removed = true
-	err = s.updateWorktreeRemoval(review.worker, record.Accepted.Operation, func(current *worktreeRemoval) { current.Removed = true })
+	if saveErr := s.updateWorktreeRemoval(review.worker, record.Accepted.Operation, func(current *worktreeRemoval) { current.Removed = true }); saveErr != nil {
+		result.Warning = fmt.Sprintf("Could not record completed removal: %v", saveErr)
+		return result, nil
+	}
+	// The directory and registration are gone, but Git did not finish
+	// normally. Leave the branch for a fresh, independent check.
 	if err != nil {
-		result.Warning = fmt.Sprintf("Could not record completed removal: %v", err)
+		result.Warning = err.Error()
+		return result, nil
 	}
 	if record.Accepted.DeleteBranch {
-		s.finishRemovalBranch(ctx, review.worker, record)
+		if err := s.finishRemovalBranch(ctx, review.worker, record); err != nil {
+			result.Warning = err.Error()
+		}
 	}
 
 	return result, nil
@@ -328,6 +353,9 @@ func (s *Service) reserveRemoval(ctx context.Context, review cleanupReview) (*Wo
 	defer s.mu.Unlock()
 
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.context.Err(); err != nil {
 		return nil, err
 	}
 	if blocker := s.recheckCleanupLocked(review); blocker != "" {
@@ -354,10 +382,15 @@ func (s *Service) releaseRemoval(path string) {
 // cleanupBlockerLocked says why the worktree of run cannot be removed now, or
 // returns "". The running request, if given, does not count as active work.
 func (s *Service) cleanupBlockerLocked(run *workerRun, running *requestRun) string {
+	if run.worker.WorktreeRemoved {
+		return "Worktree already removed"
+	}
+	return s.cleanupUseLocked(run, running)
+}
+
+func (s *Service) cleanupUseLocked(run *workerRun, running *requestRun) string {
 	tree := run.worker.Worktree
 	switch {
-	case run.worker.WorktreeRemoved:
-		return "Worktree already removed"
 	case tree == nil:
 		return ""
 	case s.removing[tree.Path]:
@@ -381,7 +414,14 @@ func (s *Service) cleanupBlockerLocked(run *workerRun, running *requestRun) stri
 }
 
 func (s *Service) recheckCleanupLocked(review cleanupReview) string {
-	if blocker := s.cleanupBlockerLocked(review.run, review.running); blocker != "" {
+	current := review.run.worker
+	if s.setAside[current.ID] || current.Worktree != review.worker.Worktree || current.WorktreeHandedTo != "" || current.OwnerID != review.worker.OwnerID {
+		return "Worker or checkout ownership changed during inspection"
+	}
+	if current.WorktreeRemoved && !(review.authority == removalByClose && review.worker.WorktreeRemoved) {
+		return "Worktree already removed"
+	}
+	if blocker := s.cleanupUseLocked(review.run, review.running); blocker != "" {
 		return blocker
 	}
 	if review.run.worker.LatestRequestID != review.worker.LatestRequestID {
@@ -485,6 +525,12 @@ func (s *Service) inspectCleanupFiles(ctx context.Context, worker Worker, skipIg
 
 	if allowMerged && tree.BaseCommit != "" && preview.Head != tree.BaseCommit && ref == "refs/heads/"+tree.Branch {
 		preview.Integrated, err = proveInOriginMain(ctx, tree.CommonDir, tree.BaseCommit, preview.Head)
+		if stopped := cleanupContextError(ctx); stopped != nil {
+			if err == nil {
+				err = stopped
+			}
+			return preview, fmt.Errorf("check origin/main: %w", err)
+		}
 		if err != nil {
 			preview.Integrated, preview.notMerged = "", "not merged into origin/main: "+err.Error()
 		}
