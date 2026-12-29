@@ -325,34 +325,9 @@ func sendUnobservedMCPCall(h *harness, name string, arguments map[string]any) fu
 	})
 	h.t.Cleanup(disconnect)
 
-	encoder := json.NewEncoder(stdin)
-	send := func(message map[string]any) {
-		message["jsonrpc"] = "2.0"
-		if err := encoder.Encode(message); err != nil {
-			h.t.Fatal(err)
-		}
+	if err := writeUnobservedMCPCall(stdin, stdout, name, arguments); err != nil {
+		h.t.Fatal(err)
 	}
-	send(map[string]any{
-		"id": 1, "method": "initialize",
-		"params": map[string]any{
-			"protocolVersion": "2025-06-18", "capabilities": struct{}{},
-			"clientInfo": map[string]string{"name": "receipt-loss-test", "version": "1"},
-		},
-	})
-
-	var initialized struct {
-		Result json.RawMessage
-	}
-	if err := json.NewDecoder(stdout).Decode(&initialized); err != nil || len(initialized.Result) == 0 {
-		h.t.Fatalf("initialize MCP: result = %s, error = %v", initialized.Result, err)
-	}
-
-	send(map[string]any{"method": "notifications/initialized"})
-	send(map[string]any{
-		"id": 2, "method": "tools/call",
-		"params": map[string]any{"name": name, "arguments": arguments},
-	})
-	// Leave the tool response unread. Only the CLI observes acceptance.
 	return disconnect
 }
 
