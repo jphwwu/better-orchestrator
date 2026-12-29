@@ -246,6 +246,7 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 
 	// Reserve room for the other sections while a request streams steps.
 	if !finished && mode == historyDefault && m.compactConversation() && len(entries) > max(4, m.historyHeight()-11) &&
+		m.readingTimeline(worker.ID) != m.historyKey(worker.ID, requestID, historyTimeline) &&
 		!slices.ContainsFunc(entries, func(entry historyEntry) bool { return focus == entry.key }) {
 		m.addHistoryPreview(view, worker.Runtime, request, entries, width)
 		return

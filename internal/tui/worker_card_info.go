@@ -199,10 +199,9 @@ func (info cardInfo) color(s *theme) lipgloss.TerminalColor {
 	return info.state.color(s)
 }
 
-// conversationStatus is the state at the head of a conversation, with the
-// glyph and color of the worker's card. A status the five states do not tell
-// apart, such as "interrupted" or "closed", keeps its own word, because the
-// card's word would read "ready".
+// conversationStatus uses the worker card's glyph and color. A status the
+// five states do not tell apart, such as "interrupted" or "closed", keeps
+// its own word, because the card's word would read "ready".
 func (m model) conversationStatus(worker core.Worker) string {
 	s := m.theme()
 

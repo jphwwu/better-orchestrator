@@ -246,10 +246,13 @@ func Run(ctx context.Context, sessionID, repository string) error {
 }
 
 func runTerminal(initial model) error {
-	program := tea.NewProgram(initial,
-		tea.WithContext(initial.ctx), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithoutSignalHandler())
-	_, err := program.Run()
+	_, err := terminalProgram(initial).Run()
 	return err
+}
+
+func terminalProgram(initial model) *tea.Program {
+	return tea.NewProgram(initial,
+		tea.WithContext(initial.ctx), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithoutSignalHandler())
 }
 
 // startModel is the TUI as it starts: with the saved settings, on the screen
@@ -1486,20 +1489,28 @@ func (m model) historyTitle() string {
 }
 
 func (m model) historyBody() []string {
-	s := m.theme()
-
 	area, status := m.historyLayout()
+	var body []string
 	if m.detailOpen() {
-		body := m.detailBody(area.w, area.h)
+		body = m.detailBody(area.w, area.h)
 		for len(body) < area.h {
 			body = append(body, "")
 		}
-
-		body = append(body, separator)
-		body = append(body, strings.Split(m.composer(area.w), "\n")...)
-		return append(status, body...)
+	} else {
+		body = m.historyViewport(area)
+	}
+	if !m.hasSelectedWorker() {
+		return body
 	}
 
+	// Use the divider's row so current activity never consumes history space.
+	body = append(body, m.conversationActivity(m.data.Workers[m.selected], area.w))
+	body = append(body, strings.Split(m.composer(area.w), "\n")...)
+	return append(status, body...)
+}
+
+func (m model) historyViewport(area rect) []string {
+	s := m.theme()
 	lines := m.historyLines(area.w)
 	start := m.historyStart(lines)
 	end := min(len(lines.text), start+area.h)
@@ -1516,13 +1527,19 @@ func (m model) historyBody() []string {
 	if end < len(lines.text) {
 		body[len(body)-1] = fit(body[len(body)-1], max(0, area.w-2)) + s.muted.Render(" ↓")
 	}
-	if !m.hasSelectedWorker() {
-		return body
-	}
+	return body
+}
 
-	body = append(body, separator)
-	body = append(body, strings.Split(m.composer(area.w), "\n")...)
-	return append(status, body...)
+func (m model) conversationActivity(worker core.Worker, width int) string {
+	s := m.theme()
+	status := m.conversationStatus(worker)
+	if activity := workerActivity(worker); activity != "" {
+		status += s.muted.Render(" · " + activity)
+	}
+	if m.rawConversations[worker.ID] {
+		status += s.muted.Render(" · raw text · " + m.keys.ctrl("T") + " renders")
+	}
+	return fit(status, width)
 }
 
 // lineTarget is what a click on a history line acts on.
@@ -1594,14 +1611,9 @@ func (m model) renderHistory(width int) historyView {
 	}
 	roots, raw := workerMarkdownRoots(worker), m.rawConversations[worker.ID]
 	focus, _ := m.focusedKey(worker)
-	status := m.conversationStatus(worker)
-	if activity := workerActivity(worker); activity != "" {
-		status += s.muted.Render(" · " + activity)
+	if m.archive != nil {
+		view.add(lineTarget{}, m.conversationActivity(worker, width))
 	}
-	if raw {
-		status += s.muted.Render(" · raw text · " + m.keys.ctrl("T") + " renders")
-	}
-	view.add(lineTarget{}, fit(status, width))
 	if m.archive != nil && worker.ClosedBy != "" {
 		view.add(lineTarget{}, wrapStyled("Closed by the "+string(worker.ClosedBy), width, s.muted)...)
 		if worker.CloseReason != "" {
@@ -1624,9 +1636,7 @@ func (m model) renderHistory(width int) historyView {
 			continue
 		}
 		view.section = historySectionKey{}
-		// In a three-row history the status, heading and first prompt line
-		// must fit together when scrolling to the top.
-		if requestID != worker.RequestIDs[0] || (!m.compactConversation() && m.historyHeight() > 3) {
+		if requestID != worker.RequestIDs[0] || (len(view.text) > 0 && !m.compactConversation() && m.historyHeight() > 3) {
 			view.add(lineTarget{}, "")
 		}
 		view.section = m.historyKey(worker.ID, requestID, historyPrompt)

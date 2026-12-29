@@ -347,18 +347,26 @@ func TestShortFlatListCutsTheModelFromItsEffort(t *testing.T) {
 	find(t, m, "⎇ +0 ~15 · Codex · sol ")
 }
 
-func TestConversationStartsWithTheStateOfTheWorkersCard(t *testing.T) {
+func TestConversationShowsTheStateOfTheWorkersCardAboveTheComposer(t *testing.T) {
 	m := cardStateModel()
 	m.data.Workers = append(m.data.Workers, core.Worker{ID: "gone", Status: "interrupted", WorkerIdentity: core.WorkerIdentity{Name: "gone"}})
+	assertStatus := func(want string) {
+		t.Helper()
+		body := m.historyBody()
+		status := body[len(body)-m.composerRows()-1]
+		if !strings.HasPrefix(ansi.Strip(status), want) {
+			t.Errorf("conversation status = %q, want prefix %q", ansi.Strip(status), want)
+		}
+	}
 	for index, want := range []string{"◉ awaiting approval", "● working", "✕ failed", "◐ ready, unread", "○ ready, read", "○ interrupted"} {
 		m.selected = index
-		find(t, m, want)
+		assertStatus(want)
 	}
 
 	// A status the states do not tell apart keeps its word next to the glyph.
 	m.selected = 3
 	m.data.Workers[3].Status = "interrupted"
-	find(t, m, "◐ interrupted")
+	assertStatus("◐ interrupted")
 }
 
 func TestWorktreePathWrapsAfterASlash(t *testing.T) {

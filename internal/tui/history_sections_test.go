@@ -183,6 +183,35 @@ func TestConversationMaintainsTheReadingAnchorAcrossLatePartsAndWorkerChanges(t 
 	}
 }
 
+func TestConversationKeepsAnEarlierStepWhenLiveHistoryWouldBecomeAPreview(t *testing.T) {
+	m := sectionConversation(80, 24)
+	m.data.Workers[0].Status = "working"
+	r := m.data.Requests["r1"]
+	r.Status = "working"
+	r.Reply = strings.Repeat("More response text.\n\n", 30)
+	m.historySections = map[historySectionKey]historySectionMode{m.historyKey("w1", "r1", historyReply): historyFull}
+	delete(m.data.Thinking, "r1")
+	r.ToolGroups = []core.ToolGroup{{TurnID: "t", ItemID: "first", Kind: "exec", Call: "inspect report", Status: "failed"}}
+	limit := max(4, m.historyHeight()-11)
+	for step := 1; step < limit; step++ {
+		r.ToolGroups = append(r.ToolGroups, core.ToolGroup{TurnID: "t", ItemID: fmt.Sprint(step), Kind: "read", Status: "completed"})
+	}
+	m.data.Requests["r1"] = r
+
+	lines := m.historyLines(m.historyArea().w)
+	index := indexOfLine(lines.text, "exec inspect report")
+	if index < 0 {
+		t.Fatal("the earlier step is missing before scrolling")
+	}
+	m.scrollLines(index - m.historyStart(lines))
+	r.ToolGroups = append(r.ToolGroups, core.ToolGroup{TurnID: "t", ItemID: "next", Kind: "exec", Call: "continue", Status: "running"})
+	m.data.Requests["r1"] = r
+	lines = m.historyLines(m.historyArea().w)
+	if got := lines.text[m.historyStart(lines)]; !strings.Contains(got, "exec inspect report") {
+		t.Fatalf("the new step moved the reading anchor to %q", ansi.Strip(got))
+	}
+}
+
 func TestConversationLabelsLegacyMissingAndProtectedReasoning(t *testing.T) {
 	m := sectionConversation(120, 32)
 	request := m.data.Requests["r1"]

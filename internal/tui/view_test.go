@@ -286,7 +286,7 @@ func TestWorkerCardAndHistoryShowAModelProviderThatStaysSilent(t *testing.T) {
 
 	next, _ := m.Update(snapshotMessage{sessionID: m.current, data: snapshot})
 
-	// The conversation header has room for the whole text; the narrow worker
+	// The conversation status has room for the whole text; the narrow worker
 	// card cuts it, as it cuts every long activity.
 	find(t, next.(model), "● working · No answer from the model provider for 3 min")
 	find(t, next.(model), "│ No answer from the model prov")
