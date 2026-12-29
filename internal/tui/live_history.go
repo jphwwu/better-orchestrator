@@ -7,12 +7,13 @@ import (
 )
 
 type liveHistoryKey struct {
-	snapshot *local.SnapshotView
-	worker   string
-	width    int
-	theme    int
-	raw      bool
-	focus    toolGroupKey
+	snapshot     *local.SnapshotView
+	worker       string
+	width        int
+	theme        int
+	raw          bool
+	checkDiffers bool
+	focus        toolGroupKey
 }
 
 type liveHistoryCache struct {
@@ -31,10 +32,11 @@ func (m model) historyLines(width int) historyView {
 		return m.renderHistory(width)
 	}
 
-	worker := m.data.Workers[m.selected].ID
+	selected := m.data.Workers[m.selected]
+	worker := selected.ID
 	key := liveHistoryKey{
 		snapshot: m.liveView, worker: worker, width: width, theme: themeIndex(m.theme().id),
-		raw: m.rawConversations[worker], focus: m.focusedGroups[worker],
+		raw: m.rawConversations[worker], focus: m.focusedGroups[worker], checkDiffers: m.conversationCheckDiffers(selected),
 	}
 	if cache.key == key && stdmaps.Equal(cache.expanded, m.expandedGroups) &&
 		stdmaps.Equal(cache.refuted, m.expandedRefuted) && stdmaps.Equal(cache.read, m.readResults) {

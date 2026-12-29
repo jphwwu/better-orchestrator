@@ -132,6 +132,7 @@ func (m *model) cancelWorkerByID(workerID string) tea.Cmd {
 	}
 
 	m.cancellations[workerID] = cancellation{}
+	delete(m.checkDifferences, workerID)
 	m.review, m.question, m.changes = nil, nil, nil
 	m.focusedResult = ""
 	m.offset = 0

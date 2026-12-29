@@ -261,9 +261,6 @@ func prepareHarness(t testing.TB, handler http.Handler, binary string, lifetime 
 		os.RemoveAll(root)
 	})
 
-	model := httptest.NewServer(handler)
-	t.Cleanup(model.Close)
-
 	home := filepath.Join(root, "codex")
 	repo := filepath.Join(root, "repo")
 	if fixture, err := os.Executable(); err == nil && codex == fixture {
@@ -281,21 +278,8 @@ func prepareHarness(t testing.TB, handler http.Handler, binary string, lifetime 
 		t.Fatalf("initialize repository: %v\n%s", err, output)
 	}
 
-	config := `model = "mock-model"
-model_provider = "scripted"
-approval_policy = "never"
-sandbox_mode = "read-only"
-# The local model fixture needs no plugin downloads. A remote Git
-# helper can outlive a crashed service and hold the writer's worktree.
-features.plugins = false
-[model_providers.scripted]
-name = "Scripted model"
-wire_api = "responses"
-base_url = "` + model.URL + `"
-supports_websockets = false
-`
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
+	if handler != nil {
+		configureHarnessProvider(t, home, handler)
 	}
 
 	stateDir := filepath.Join(root, "state")
@@ -321,6 +305,28 @@ supports_websockets = false
 		test.env = append(test.env, "HOME="+fixtureHome)
 	}
 	return test
+}
+
+func configureHarnessProvider(t testing.TB, home string, handler http.Handler) {
+	t.Helper()
+	model := httptest.NewServer(handler)
+	t.Cleanup(model.Close)
+	config := `model = "mock-model"
+model_provider = "scripted"
+approval_policy = "never"
+sandbox_mode = "read-only"
+# The local model fixture needs no plugin downloads. A remote Git
+# helper can outlive a crashed service and hold the writer's worktree.
+features.plugins = false
+[model_providers.scripted]
+name = "Scripted model"
+wire_api = "responses"
+base_url = "` + model.URL + `"
+supports_websockets = false
+`
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // home returns the service's home directory: the last HOME of its

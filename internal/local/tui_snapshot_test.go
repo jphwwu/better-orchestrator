@@ -199,12 +199,18 @@ func TestTUISnapshotReaderSupportsOldAndRestartedServices(t *testing.T) {
 		current.Data.Requests[id].Reply == "" {
 		t.Fatal("switching workers did not load the new conversation or altered the previous view")
 	}
+	if switched.Reset {
+		t.Fatal("switching workers was reported as a service snapshot reset")
+	}
 
 	replacement := snapshotHistory(t, 2, 1, 300)
 	client.http.Transport = handlerTransport{serverFor(replacement, user).Handler}
 	restarted := fetch(current, worker)
 	if len(restarted.Data.Requests[id].Reply) != 300 {
 		t.Fatal("the service restart left an old reply in the view")
+	}
+	if !restarted.Reset {
+		t.Fatal("the restarted service did not replace the previous snapshot")
 	}
 }
 

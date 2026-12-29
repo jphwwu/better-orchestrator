@@ -14,7 +14,9 @@ import (
 // SnapshotView is one TUI's last successful refresh. Each new view leaves
 // its predecessor intact for commands still in flight.
 type SnapshotView struct {
-	Data     core.Snapshot
+	Data core.Snapshot
+	// Reset reports that this refresh replaced the previous service snapshot.
+	Reset    bool
 	revision string
 	worker   string
 	legacy   bool
@@ -95,6 +97,7 @@ func (view SnapshotView) apply(update core.TUISnapshotDelta, worker string, outp
 	if update.Reset {
 		view = SnapshotView{}
 	}
+	view.Reset = update.Reset
 	if update.Revision != "" {
 		view.revision = update.Revision
 	}
