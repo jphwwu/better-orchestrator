@@ -316,7 +316,7 @@ func TestShardedIntegrationTestsFailTheCheckWithTheShardLog(t *testing.T) {
 	if err == nil {
 		t.Fatalf("the check passed with a failing shard:\n%s", output)
 	}
-	for _, want := range []string{"integration shard 2 of 4 FAILED", "shard log: test -count=1 -timeout 20m -run ^(TestTwo)$ ./integration", "integration shard 1 of 4: ok"} {
+	for _, want := range []string{"integration shard 2 of 4 FAILED", "shard log: test -trimpath -count=1 -timeout 20m -run ^(TestTwo)$ ./integration", "integration shard 1 of 4: ok"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("the output lacks %q:\n%s", want, output)
 		}

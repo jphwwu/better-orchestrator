@@ -35,7 +35,7 @@ func TestMigrateCombinedHistoryFromPreviousBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := filepath.Join(t.TempDir(), "history-fixture")
-	build := exec.Command("go", "test", "-c", "-o", fixture, "./internal/core")
+	build := exec.Command("go", "test", "-trimpath", "-c", "-o", fixture, "./internal/core")
 	build.Dir = source
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build old service: %v\n%s", err, output)

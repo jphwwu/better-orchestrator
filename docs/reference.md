@@ -455,6 +455,12 @@ With a marker at the end, one CPU profile of the earlier filter attributed 5.18 
 
 ### Project checks
 
+The Go builds for project vetting, tests and historical CLI fixtures use
+`-trimpath` so Go can reuse package archives across worktrees and temporary
+source copies in the same build cache. Debug information uses import paths in
+place of checkout paths. The flag is local to these commands, and the check
+still executes the tests and records passes using the same Git tree criteria.
+
 Run the checks with `scripts/check.sh`: gofmt, go vet, then the tests, with `./integration` after the other packages. The integration tests take about five minutes. Each package has a 20-minute overall deadline so the complete Core suite can also finish on a loaded host. The full check aims at under 12 minutes on an Apple Silicon Mac without outside load (it took about 25 when every package ran its tests one after the other): the tests of `internal/core` run in parallel, and the integration tests run in four processes at once (`CHECK_INTEGRATION_SHARDS=1` runs them in one, for a failure that only a shard shows). They use scripted model servers on loopback and temporary repositories. The OpenCode and Claude Code live-runtime tests use their installed CLIs on macOS. Set `BETTER_ORCHESTRATOR_TEST_CODEX` to select the Codex executable under test and `BETTER_ORCHESTRATOR_TEST_OPENCODE` for OpenCode. The writer flows that must hold for every runtime (cancel, a service crash, approvals, delivery) are in the [writer conformance matrix](writer-conformance.md).
 
 ## Worker supervision
