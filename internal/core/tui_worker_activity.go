@@ -59,12 +59,8 @@ func (s *Service) tuiWorkerActivityLocked(run *workerRun, activity string) *TUIW
 			row.ObservedAt = evidence.at
 		}
 		if r.Status == working && !request.isCanceled() {
-			for _, group := range r.ToolGroups {
-				if group.foregroundRunning() && (group.Kind == "exec" || group.Kind == "bash") &&
-					!group.StartedAt.IsZero() && group.StartedAt.After(row.TestStartedAt) &&
-					identifyTestCommand(group.shellCommand()).identified {
-					row.TestStartedAt = group.StartedAt
-				}
+			if test := r.latestForegroundTest(); test != nil {
+				row.TestStartedAt = test.StartedAt
 			}
 		}
 	}

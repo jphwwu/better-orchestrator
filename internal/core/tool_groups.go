@@ -2,6 +2,7 @@ package core
 
 import (
 	"log"
+	"strings"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/runtime"
@@ -37,7 +38,8 @@ type ToolGroup struct {
 	Background     bool            `json:"background,omitempty"`
 	TestedRevision RequestRevision `json:"tested_revision,omitzero"`
 
-	activity string
+	activity   string
+	activityAt time.Time
 }
 
 func (g ToolGroup) shellCommand() string {
@@ -52,6 +54,75 @@ func (g ToolGroup) shellFailed() bool {
 		(g.Status == failed || g.Status == completed && g.ExitCode != nil && *g.ExitCode != 0)
 }
 
+func (g ToolGroup) ended() bool {
+	return g.Status != "" && g.Status != toolRunning
+}
+
+func (g ToolGroup) foregroundTest() bool {
+	return g.foregroundRunning() && (g.Kind == "exec" || g.Kind == "bash") && identifyTestCommand(g.shellCommand()).identified
+}
+
+func (r Request) latestForegroundTest() *ToolGroup {
+	var latest *ToolGroup
+	for i := range r.ToolGroups {
+		group := &r.ToolGroups[i]
+		if !group.StartedAt.IsZero() && (latest == nil || group.StartedAt.After(latest.StartedAt)) && group.foregroundTest() {
+			latest = group
+		}
+	}
+	return latest
+}
+
+func (r Request) toolActivity(group ToolGroup) string {
+	if group.Status == "" {
+		return ""
+	}
+	if group.Status == toolRunning && group.activity != "" && group.activity != working {
+		return group.activity
+	}
+
+	detail := strings.TrimPrefix(group.activity, "Running ")
+	if detail == "" || detail == working {
+		detail = group.Kind
+		if (group.Kind == "exec" || group.Kind == "bash") && group.Call != "" {
+			detail = group.Call
+		}
+	}
+	if group.Status == toolRunning {
+		return "Running " + detail
+	}
+	outcome, _ := r.resolveOutcome(group)
+	label := "Finished"
+	switch {
+	case outcome == OutcomeDeniedByUser:
+		label = "Denied"
+	case outcome == OutcomeRefusedByPolicy || group.Status == "declined":
+		label = "Refused"
+	case outcome == OutcomeFailed || group.Status == failed || group.Status == completed && group.ExitCode != nil && *group.ExitCode != 0:
+		label = "Failed"
+	case group.Status == canceled:
+		label = "Canceled"
+	case group.Status == interrupted:
+		label = "Interrupted"
+	}
+	return label + ": " + detail
+}
+
+// Keep an open foreground tool visible while parallel tools come and go.
+// Prefer a test so the activity agrees with the running-test clock.
+func (r Request) visibleTool(changed ToolGroup) ToolGroup {
+	if test := r.latestForegroundTest(); test != nil {
+		return *test
+	}
+	for i := len(r.ToolGroups) - 1; i >= 0; i-- {
+		group := r.ToolGroups[i]
+		if group.foregroundRunning() && !group.activityAt.IsZero() {
+			return group
+		}
+	}
+	return changed
+}
+
 func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update runtime.ToolUpdate, tested RequestRevision) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -62,7 +133,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 	update.Activity = request.output.Text(update.Activity)
 	if update.ItemID == "" {
 		if !request.isCanceled() && update.Activity != "" {
-			s.showActivityLocked(run, update.Activity)
+			s.showActivityLocked(run, update.Activity, time.Time{})
 		}
 		return
 	}
@@ -90,12 +161,15 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		added = true
 	}
 
-	wasRunning, previousOutput := group.foregroundRunning(), group.Output
-	if update.Kind == "exec" {
+	previous := *group
+	// Late output or an old start can carry a title for a settled tool.
+	// Keep its end and only merge new status evidence from terminal updates.
+	updateMetadata := !previous.ended() || update.Status != "" && update.Status != toolRunning
+	if updateMetadata && update.Kind == "exec" {
 		// OpenCode can supply the shell input after its initial tool_call.
 		group.Kind = update.Kind
 	}
-	group.Background = group.Background || update.Background
+	group.Background = group.Background || updateMetadata && update.Background
 	if update.MCPServer != "" {
 		group.MCPServer = update.MCPServer
 	}
@@ -103,30 +177,45 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		group.Refusal = request.output.Text(update.Refusal)
 	}
 
-	if update.Activity != "" {
+	if update.Activity != "" && !previous.ended() &&
+		(update.Status == toolRunning || update.Status == "" || group.activity == "" || group.activity == working) {
 		group.activity = update.Activity
 	}
 
 	// A sparse OpenCode update can carry a display title without shell input.
-	if update.Call != "" && (group.Kind != "exec" || update.Kind == "exec") {
+	if updateMetadata && update.Call != "" && (group.Kind != "exec" || update.Kind == "exec") {
 		group.Call = request.output.Text(update.Call)
 		group.FullCommand = request.output.Text(update.FullCommand)
 	}
 
-	if update.Status != "" {
+	if updateMetadata && update.Status != "" {
+		if update.Status != previous.Status || update.ExitCode != nil {
+			group.ExitCode = update.ExitCode
+		}
+		if update.Status != previous.Status || tested != (RequestRevision{}) {
+			group.TestedRevision = tested
+		}
 		group.Status = update.Status
-		group.ExitCode = update.ExitCode
-		group.TestedRevision = tested
 	}
 
-	done := update.Status != "" && update.Status != "running" && request.request.Status != canceling
+	done := update.Status != "" && update.Status != toolRunning && request.request.Status != canceling
 	group.Output = request.output.append(outputItem{turn: update.TurnID, item: update.ItemID}, group.Output, update.Output, update.Delta, done)
 	running := group.foregroundRunning()
-	if wasRunning != running || running && (update.Delta != "" || group.Output != previousOutput) {
+	if previous.foregroundRunning() != running || running && (update.Delta != "" || group.Output != previous.Output) {
 		s.advanceToolProgressLocked(request)
 	}
 	if !request.isCanceled() {
-		s.showActivityLocked(run, group.activity)
+		activity := request.request.toolActivity(*group)
+		activityChanged := activity != "" && (activity != request.request.toolActivity(previous) || previous.Status != group.Status ||
+			running && (previous.Call != group.Call || previous.FullCommand != group.FullCommand) ||
+			previous.foregroundRunning() != running)
+		if activityChanged {
+			group.activityAt = s.currentTime()
+		}
+		if activityChanged || running && group.Output != previous.Output {
+			visible := request.request.visibleTool(*group)
+			s.showActivityLocked(run, request.request.toolActivity(visible), visible.activityAt)
+		}
 	}
 	// Last: the step limit can add a step, which moves group.
 	if added {
