@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,15 +17,22 @@ import (
 // remote. A fake go records every test run and fails while the file fail
 // exists.
 type checkFixture struct {
-	t            *testing.T
-	root, remote string
-	tools        string
+	t                 *testing.T
+	root, remote      string
+	tools             string
+	integrationShards string
 }
 
 func newCheckFixture(t *testing.T) checkFixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := checkFixture{t: t, root: filepath.Join(dir, "repo"), remote: filepath.Join(dir, "remote.git"), tools: filepath.Join(dir, "tools")}
+	f := checkFixture{
+		t:                 t,
+		root:              filepath.Join(dir, "repo"),
+		remote:            filepath.Join(dir, "remote.git"),
+		tools:             filepath.Join(dir, "tools"),
+		integrationShards: "4",
+	}
 	f.command(dir, "git", "init", "-q", "--bare", f.remote)
 	f.command(dir, "git", "init", "-q", "-b", "main", f.root)
 	for _, path := range []string{"scripts/check.sh", ".githooks/pre-commit", ".githooks/pre-push"} {
@@ -43,13 +51,23 @@ env) case "$2" in
 	GOWORK) echo "$GOWORK" ;;
 	*) echo ;;
 	esac ;;
-test) case " $* " in *" -list "*) [ ! -f "`+f.tools+`/tests" ] || cat "`+f.tools+`/tests"; exit 0 ;; esac
+test) case "$*" in *" ./integration") printf '%s\n' "$*" >> "`+f.tools+`/integration-calls" ;; esac
+	case " $* " in *" -list "*) [ ! -f "`+f.tools+`/tests" ] || cat "`+f.tools+`/tests"; exit 0 ;; esac
 	echo run >> "`+f.tools+`/runs"
 	[ ! -e "`+f.tools+`/fail" ] || exit 1
 	# A shard whose pattern names the failing test fails with a log of its own.
 	if [ -f "`+f.tools+`/failing" ]; then case "$*" in *"$(cat "`+f.tools+`/failing")"*) echo "shard log: $*"; exit 1 ;; esac; fi
-	# A shard that hangs until it is ended.
-	if [ -f "`+f.tools+`/hang" ]; then case "$*" in *" -run "*) echo $$ >> "`+f.tools+`/shard-pids"; exec sleep 30 ;; esac; fi
+	# Keep a child in the shard's process group and reap it on termination.
+	if [ -f "`+f.tools+`/hang" ]; then
+		case "$*" in *" -run "*)
+			sleep 30 &
+			child=$!
+			trap 'wait "$child"; exit 143' TERM
+			printf '%s %s\n' "$$" "$child" >> "`+f.tools+`/shard-pids"
+			wait "$child"
+			;;
+		esac
+	fi
 	exit 0 ;;
 esac
 `, 0o755)
@@ -69,12 +87,18 @@ func (f checkFixture) write(path, content string, mode os.FileMode) {
 	}
 }
 
-func (f checkFixture) try(dir, name string, args ...string) (string, error) {
+func (f checkFixture) newCommand(dir, name string, args ...string) *exec.Cmd {
 	command := exec.CommandContext(f.t.Context(), name, args...)
 	command.Dir = dir
+	// The outer check can use a different shard count from this fixture.
 	command.Env = append(os.Environ(), "PATH="+f.tools+":"+os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null",
+		"CHECK_INTEGRATION_SHARDS="+f.integrationShards,
 		"GOFLAGS=", "GOWORK=", "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
-	output, err := command.CombinedOutput()
+	return command
+}
+
+func (f checkFixture) try(dir, name string, args ...string) (string, error) {
+	output, err := f.newCommand(dir, name, args...).CombinedOutput()
 	return string(output), err
 }
 
@@ -98,6 +122,24 @@ func (f checkFixture) commit(source string) {
 func (f checkFixture) runs() int {
 	data, _ := os.ReadFile(filepath.Join(f.tools, "runs"))
 	return strings.Count(string(data), "run") / 2
+}
+
+func (f checkFixture) assertIntegrationCalls(want ...string) {
+	f.t.Helper()
+	path := filepath.Join(f.tools, "integration-calls")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	slices.Sort(got)
+	want = slices.Sorted(slices.Values(want))
+	if !slices.Equal(got, want) {
+		f.t.Fatalf("integration calls = %q, want %q", got, want)
+	}
+	if err := os.Remove(path); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func TestPushTestsATreeThatPassedOnlyOnce(t *testing.T) {
@@ -303,36 +345,62 @@ func TestCheckRecordsOnlyWhatItTested(t *testing.T) {
 func TestShardedIntegrationTestsFailTheCheckWithTheShardLog(t *testing.T) {
 	f := newCheckFixture(t)
 	f.write(filepath.Join(f.tools, "tests"), "TestOne\nTestTwo\nTestThree\nTestFour\nTestFive\n", 0o644)
+	wantCalls := []string{
+		"test -list ^Test ./integration",
+		"test -count=1 -timeout 20m -run ^(TestOne|TestFive)$ ./integration",
+		"test -count=1 -timeout 20m -run ^(TestTwo)$ ./integration",
+		"test -count=1 -timeout 20m -run ^(TestThree)$ ./integration",
+		"test -count=1 -timeout 20m -run ^(TestFour)$ ./integration",
+	}
 
 	output := f.command(f.root, "scripts/check.sh")
+	f.assertIntegrationCalls(wantCalls...)
 	for shard := 1; shard <= 4; shard++ {
 		if want := "integration shard " + strconv.Itoa(shard) + " of 4: ok"; !strings.Contains(output, want) {
 			t.Errorf("the check did not say %q:\n%s", want, output)
 		}
 	}
+	if output := f.command(f.root, "scripts/check.sh", "--unless-passed"); !strings.Contains(output, "passed the full check") {
+		t.Fatalf("the successful sharded check did not establish a pass:\n%s", output)
+	}
 
 	f.write(filepath.Join(f.tools, "failing"), "TestTwo", 0o644)
 	output, err := f.try(f.root, "scripts/check.sh")
-	if err == nil {
-		t.Fatalf("the check passed with a failing shard:\n%s", output)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("check with a failing shard: want exit code 1, got %v\n%s", err, output)
 	}
-	for _, want := range []string{"integration shard 2 of 4 FAILED", "shard log: test -count=1 -timeout 20m -run ^(TestTwo)$ ./integration", "integration shard 1 of 4: ok"} {
+	f.assertIntegrationCalls(wantCalls...)
+	for _, want := range []string{
+		"integration shard 2 of 4 FAILED:\nshard log: test -count=1 -timeout 20m -run ^(TestTwo)$ ./integration",
+		"integration shard 1 of 4: ok",
+		"integration shard 3 of 4: ok",
+		"integration shard 4 of 4: ok",
+	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("the output lacks %q:\n%s", want, output)
 		}
 	}
-	if strings.Contains(output, "integration shard 1 of 4 FAILED") {
-		t.Errorf("a passing shard was reported as failed:\n%s", output)
+	if strings.Count(output, " FAILED:") != 1 {
+		t.Errorf("the check did not report exactly one failed shard:\n%s", output)
 	}
 	// The failed check took back the earlier pass.
-	before := f.runs()
 	if err := os.Remove(filepath.Join(f.tools, "failing")); err != nil {
 		t.Fatal(err)
 	}
-	f.command(f.root, "scripts/check.sh", "--unless-passed")
-	if f.runs() == before {
-		t.Error("a failed sharded check left the earlier pass in place")
+	if output := f.command(f.root, "scripts/check.sh", "--unless-passed"); strings.Contains(output, "passed the full check") {
+		t.Fatalf("a failed sharded check left the earlier pass in place:\n%s", output)
 	}
+	f.assertIntegrationCalls(wantCalls...)
+}
+
+func TestIntegrationCheckRunsInOneProcess(t *testing.T) {
+	f := newCheckFixture(t)
+	f.integrationShards = "1"
+	f.write(filepath.Join(f.tools, "tests"), "TestOne\nTestTwo\n", 0o644)
+
+	f.command(f.root, "scripts/check.sh")
+	f.assertIntegrationCalls("test -count=1 -timeout 20m ./integration")
 }
 
 // An interrupted check ends its shards instead of leaving them running.
@@ -341,40 +409,58 @@ func TestInterruptedCheckEndsItsShards(t *testing.T) {
 	f.write(filepath.Join(f.tools, "tests"), "TestOne\nTestTwo\nTestThree\nTestFour\n", 0o644)
 	f.write(filepath.Join(f.tools, "hang"), "", 0o644)
 
-	command := exec.CommandContext(t.Context(), "scripts/check.sh")
-	command.Dir = f.root
-	command.Env = append(os.Environ(), "PATH="+f.tools+":"+os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null")
+	command := f.newCommand(f.root, "scripts/check.sh")
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	var pids []int
+	defer func() {
+		if command.ProcessState == nil {
+			_ = command.Process.Signal(syscall.SIGTERM)
+			_ = command.Wait()
+		}
+	}()
+	const wantShards = 4
+	pidFile := filepath.Join(f.tools, "shard-pids")
 	deadline := time.Now().Add(30 * time.Second)
-	for len(pids) < 4 {
+	for {
+		data, _ := os.ReadFile(pidFile)
+		pids := strings.Fields(string(data))
+		if len(pids) >= 2*wantShards {
+			break
+		}
 		if time.Now().After(deadline) {
-			_ = command.Process.Kill()
-			t.Fatalf("only %d shards started", len(pids))
+			t.Fatalf("only %d of %d shards started", len(pids)/2, wantShards)
 		}
 		time.Sleep(20 * time.Millisecond)
-		data, _ := os.ReadFile(filepath.Join(f.tools, "shard-pids"))
-		pids = pids[:0]
-		for _, field := range strings.Fields(string(data)) {
-			if pid, err := strconv.Atoi(field); err == nil {
-				pids = append(pids, pid)
-			}
-		}
 	}
 	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	_ = command.Wait()
-	for _, pid := range pids {
+	var exit *exec.ExitError
+	if err := command.Wait(); !errors.As(err, &exit) || exit.ExitCode() != 143 {
+		t.Errorf("interrupted check: want exit code 143, got %v", err)
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := strings.Fields(string(data))
+	if len(pids) != 2*wantShards {
+		t.Errorf("want %d shard and child PID pairs, got %q", wantShards, data)
+	}
+	for _, field := range pids {
+		pid, err := strconv.Atoi(field)
+		if err != nil || pid <= 0 {
+			t.Errorf("invalid shard or child PID %q", field)
+			continue
+		}
 		ended := false
 		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && !ended; time.Sleep(20 * time.Millisecond) {
 			ended = errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 		}
 		if !ended {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
-			t.Errorf("shard %d kept running after the check was terminated", pid)
+			t.Errorf("shard process %d kept running after the check was terminated", pid)
 		}
 	}
 }
