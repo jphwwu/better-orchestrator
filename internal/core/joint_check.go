@@ -33,6 +33,27 @@ type JointCheckReport struct {
 	NextAction       string             `json:"next_action"`
 }
 
+// JointCheckBlocker carries recovery guidance from the step that failed.
+type JointCheckBlocker struct {
+	Cause      error
+	NextAction string
+}
+
+func (e *JointCheckBlocker) Error() string { return e.Cause.Error() }
+func (e *JointCheckBlocker) Unwrap() error { return e.Cause }
+
+func (r *JointCheckReport) SetBlocker(err error) {
+	r.ReadyForDecision = false
+	r.Blocker = err.Error()
+	var blocker *JointCheckBlocker
+	switch {
+	case errors.As(err, &blocker):
+		r.NextAction = blocker.NextAction
+	case errors.Is(err, context.Canceled):
+		r.NextAction = "Rerun joint-check when ready to inspect the selection again."
+	}
+}
+
 type JointCheckWriter struct {
 	RequiredCases []RequiredCase       `json:"required_cases,omitempty"`
 	WorkerID      string               `json:"worker_id"`
@@ -67,8 +88,7 @@ func runJointCheck(ctx context.Context, input JointCheckInput, newDirs func() (s
 	report = JointCheckReport{Repository: input.Repository, ReviewCoverage: "individual writer revisions only; combined tree unreviewed"}
 	defer func() {
 		if err != nil {
-			report.ReadyForDecision = false
-			report.Blocker = err.Error()
+			report.SetBlocker(err)
 		}
 	}()
 	if input.Inspect == nil || input.Run == nil {
@@ -82,26 +102,29 @@ func runJointCheck(ctx context.Context, input JointCheckInput, newDirs func() (s
 	}
 	report.Repository, report.BaseRef, report.BaseCommit = base.path, base.ref, base.head
 
-	report.NextAction = "Verify that the shared service is reachable and compatible, then inspect the selected writers and rerun joint-check."
+	report.NextAction = "Inspect the selected writers and rerun joint-check."
 	writers, err := jointCheckWriters(ctx, input.Inspect, base)
 	if err != nil {
 		return report, err
 	}
 	report.Writers = writers
 
-	report.NextAction = "Resolve the named conflict or repository error, refresh the writer evidence, and rerun joint-check."
+	report.NextAction = "Resolve the temporary checkout setup error, then rerun joint-check."
 	dirs, err := newDirs()
 	if err != nil {
 		return report, err
 	}
 	defer func() {
 		if cleanupErr := os.RemoveAll(dirs.Root); cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("remove joint checkout %s: %w", dirs.Root, cleanupErr))
-			report.NextAction = "Inspect the named temporary directory and rerun joint-check after cleanup."
+			err = &JointCheckBlocker{
+				Cause:      errors.Join(fmt.Errorf("remove joint checkout %s: %w", dirs.Root, cleanupErr), err),
+				NextAction: "Inspect the named temporary directory and rerun joint-check after cleanup.",
+			}
 		}
 	}()
 	dirs.StateDirectories = input.StateDirectories
 	checkout := filepath.Join(dirs.Root, "checkout")
+	report.NextAction = "Resolve the named conflict or repository error, refresh the writer evidence, and rerun joint-check."
 	prepareCtx, cancelPrepare := context.WithTimeout(ctx, worktreeAddTimeout)
 	combined, err := buildJointCheckout(prepareCtx, checkout, base, writers)
 	cancelPrepare()
@@ -188,6 +211,14 @@ func jointCheckWriters(ctx context.Context, inspect func(context.Context) ([]Req
 	for _, change := range changes {
 		writer, err := jointCheckWriter(ctx, change, base)
 		if err != nil {
+			var blocker *JointCheckBlocker
+			if !errors.As(err, &blocker) && !errors.Is(err, context.Canceled) {
+				err = &JointCheckBlocker{
+					Cause: err,
+					NextAction: fmt.Sprintf("Inspect changes for writer %s, request %s. Refresh its evidence and rerun joint-check.",
+						change.WorkerID, change.RequestID),
+				}
+			}
 			return nil, fmt.Errorf("writer %s, request %s: %w", change.WorkerID, change.RequestID, err)
 		}
 		if seen[writer.WorkerID] {
@@ -198,14 +229,26 @@ func jointCheckWriters(ctx context.Context, inspect func(context.Context) ([]Req
 		reviewed = reviewed || writer.Review != nil
 	}
 	if !reviewed {
-		return nil, errors.New("no selected writer has an exact independent review; review a selected writer's current request and rerun joint-check")
+		writer := writers[0]
+		return nil, &JointCheckBlocker{
+			Cause: fmt.Errorf("no selected writer has an exact independent review of its current request; consider writer %s, request %s", writer.WorkerID, writer.RequestID),
+			NextAction: jointWriterReviewAction(writer.WorkerID, writer.RequestID) +
+				" If review is unavailable for that writer, choose an eligible writer from the selection or change the selection.",
+		}
 	}
 	return writers, nil
 }
 
+func jointWriterReviewAction(workerID, requestID string) string {
+	return fmt.Sprintf("Request an independent review of writer %s, current request %s, and rerun joint-check after it passes.", workerID, requestID)
+}
+
 func jointCheckWriter(ctx context.Context, change RequestChanges, base jointCheckBase) (JointCheckWriter, error) {
 	if change.Acceptance.NextAction == "" {
-		return JointCheckWriter{}, errors.New("acceptance evidence missing; update the CLI and service and inspect again")
+		return JointCheckWriter{}, &JointCheckBlocker{
+			Cause:      errors.New("acceptance evidence missing"),
+			NextAction: "Use compatible CLI and service builds, then inspect the selected writers again.",
+		}
 	}
 	tree, check := change.Worktree, change.Check
 	if !change.Acceptance.Ready {
@@ -214,7 +257,10 @@ func jointCheckWriter(ctx context.Context, change RequestChanges, base jointChec
 				return JointCheckWriter{}, err
 			}
 		}
-		return JointCheckWriter{}, fmt.Errorf("%s. %s", strings.Join(change.Acceptance.Blockers, "; "), change.Acceptance.NextAction)
+		return JointCheckWriter{}, &JointCheckBlocker{
+			Cause:      errors.New(strings.Join(change.Acceptance.Blockers, "; ")),
+			NextAction: fmt.Sprintf("For writer %s, request %s: %s Then rerun joint-check.", change.WorkerID, change.RequestID, change.Acceptance.NextAction),
+		}
 	}
 	if change.WorkerID == "" || change.RequestID == "" || change.RequestStatus != completed || tree.Unavailable != "" ||
 		tree.Branch == "" || tree.Branch != tree.CurrentBranch || !filepath.IsAbs(tree.Path) || tree.Revision.Changes != "" ||
@@ -223,7 +269,10 @@ func jointCheckWriter(ctx context.Context, change RequestChanges, base jointChec
 		return JointCheckWriter{}, errors.New("current writer revision or acceptance evidence is incomplete")
 	}
 	if tree.BaseCommit != base.head {
-		return JointCheckWriter{}, fmt.Errorf("writer base %s differs from target %s at %s", tree.BaseCommit, base.ref, base.head)
+		return JointCheckWriter{}, &JointCheckBlocker{
+			Cause:      fmt.Errorf("writer base %s differs from target %s at %s", tree.BaseCommit, base.ref, base.head),
+			NextAction: "Use the intended target with writers checked against its current base, then rerun joint-check.",
+		}
 	}
 	common, err := jointCommonDir(ctx, tree.Path)
 	if err != nil {
@@ -257,10 +306,21 @@ func jointCheckWriter(ctx context.Context, change RequestChanges, base jointChec
 	}
 	review := change.Review
 	if change.Acceptance.ReviewRequired || review != nil {
-		if !change.Acceptance.ReviewVerified || review == nil || review.WriterRequestID != change.RequestID ||
-			review.BaseCommit != base.head || tree.Revision.exactMatch(review.Revision) != "verified" ||
-			review.ReviewerWorkerID == "" || review.ReviewerRequestID == "" || len(review.Reviewers) == 0 {
-			return JointCheckWriter{}, errors.New("exact independent review identity is missing; review the current writer request")
+		var reason string
+		switch {
+		case review == nil:
+			reason = "independent review is missing"
+		case review.WriterRequestID != change.RequestID || review.BaseCommit != base.head || tree.Revision.exactMatch(review.Revision) == "stale":
+			reason = "independent review is stale for the current writer request or revision"
+		case !change.Acceptance.ReviewVerified || tree.Revision.exactMatch(review.Revision) != "verified" ||
+			review.ReviewerWorkerID == "" || review.ReviewerRequestID == "" || len(review.Reviewers) == 0:
+			reason = "exact independent review identity is unverified"
+		}
+		if reason != "" {
+			return JointCheckWriter{}, &JointCheckBlocker{
+				Cause:      errors.New(reason),
+				NextAction: jointWriterReviewAction(change.WorkerID, change.RequestID),
+			}
 		}
 	}
 	return JointCheckWriter{WorkerID: change.WorkerID, RequestID: change.RequestID, Branch: tree.Branch,
@@ -286,7 +346,13 @@ func runJointCommands(ctx context.Context, input JointCheckInput, dirs sandbox.H
 				out, err = input.Run(ctx, host)
 			}
 			if err != nil {
-				return fmt.Errorf("writer %s, request %s, check %q: %w", writer.WorkerID, writer.RequestID, command, (redact.Filter{}).Error(err))
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return &JointCheckBlocker{
+					Cause:      fmt.Errorf("writer %s, request %s, check %q: %w", writer.WorkerID, writer.RequestID, command, (redact.Filter{}).Error(err)),
+					NextAction: "Resolve the reported check runner error, then rerun joint-check.",
+				}
 			}
 			result := step.result(out, time.Since(started), redact.Filter{})
 			writer.Results = append(writer.Results, result)

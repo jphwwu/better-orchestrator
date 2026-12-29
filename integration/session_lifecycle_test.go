@@ -85,6 +85,11 @@ func TestCancelWhileAppServerWithholdsTurnStartAcknowledgement(t *testing.T) {
 
 func newSessionFixture(t *testing.T) *harness {
 	t.Helper()
+	return newSessionFixtureWithHandler(t, http.NotFoundHandler())
+}
+
+func newSessionFixtureWithHandler(t *testing.T, handler http.Handler) *harness {
+	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +98,7 @@ func newSessionFixture(t *testing.T) *harness {
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", binary)
 	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
 
-	return newHarness(t, http.NotFoundHandler())
+	return newHarness(t, handler)
 }
 
 func serveSessionFixture() error {

@@ -261,8 +261,12 @@ func prepareHarness(t testing.TB, handler http.Handler, binary string, lifetime 
 		os.RemoveAll(root)
 	})
 
-	model := httptest.NewServer(handler)
-	t.Cleanup(model.Close)
+	modelURL := "http://127.0.0.1:0"
+	if handler != nil {
+		model := httptest.NewServer(handler)
+		t.Cleanup(model.Close)
+		modelURL = model.URL
+	}
 
 	home := filepath.Join(root, "codex")
 	repo := filepath.Join(root, "repo")
@@ -291,7 +295,7 @@ features.plugins = false
 [model_providers.scripted]
 name = "Scripted model"
 wire_api = "responses"
-base_url = "` + model.URL + `"
+base_url = "` + modelURL + `"
 supports_websockets = false
 `
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {

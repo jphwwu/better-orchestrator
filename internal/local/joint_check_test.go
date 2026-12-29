@@ -1,6 +1,9 @@
 package local
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,8 +24,9 @@ func TestJointCheckRefusesMissingAndIncompatibleServiceVersions(t *testing.T) {
 		{name: "legacy joint-check", reason: "service 1", version: 1},
 		{name: "without required cases", reason: "service 2", version: 2},
 		{name: "without combined review", reason: "service 3", version: 3},
+		{name: "without specific recovery guidance", reason: "service 4", version: 4},
 		{name: "missing instance", reason: "did not identify", version: jointCheckVersion},
-		{name: "newer evidence schema", reason: "service 5", version: jointCheckVersion + 1},
+		{name: "newer evidence schema", reason: fmt.Sprintf("service %d", jointCheckVersion+1), version: jointCheckVersion + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := clientForDirectory(t.TempDir(), coordinator)
@@ -38,12 +42,57 @@ func TestJointCheckRefusesMissingAndIncompatibleServiceVersions(t *testing.T) {
 			r := jointCheckReader{client: client, workerIDs: []string{"worker_a", "worker_b"}}
 			if _, err := r.inspect(t.Context()); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("expected a version hint containing %q, got %v", tc.reason, err)
+			} else if report, _ := blockedJointInspection(t.TempDir(), err); !strings.Contains(report.NextAction, "compatible CLI and shared service builds") {
+				t.Fatalf("missing upgrade guidance: %+v", report)
 			}
 			if !slices.Equal(paths, []string{"GET /service"}) {
 				t.Fatalf("incompatible client received evidence: %v", paths)
 			}
 		})
 	}
+}
+
+func TestJointCheckServiceReadFailuresKeepOperationalGuidance(t *testing.T) {
+	run := func(ctx context.Context, client *Client) (core.JointCheckReport, error) {
+		return client.JointCheck(ctx, t.TempDir(), []string{"worker_a", "worker_b"}, core.JointReviewOptions{SubmissionID: "pair"})
+	}
+	t.Run("unreachable socket", func(t *testing.T) {
+		client := clientForDirectory(t.TempDir(), coordinator)
+		report, err := run(t.Context(), client)
+		if !errors.Is(err, errUnreachable) || !strings.Contains(report.NextAction, "Make the shared service reachable") || report.ReadyForDecision {
+			t.Fatalf("unreachable service: %+v %v", report, err)
+		}
+	})
+	t.Run("missing identity response", func(t *testing.T) {
+		client := clientForDirectory(t.TempDir(), coordinator)
+		client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/service" {
+				t.Fatalf("unexpected call after missing identity: %s", r.URL.Path)
+			}
+			w.WriteHeader(http.StatusOK)
+		})}
+		report, err := run(t.Context(), client)
+		if err == nil || report.Blocker == "" || !strings.Contains(report.NextAction, "shared service identity response") || report.ReadyForDecision {
+			t.Fatalf("missing identity response: %+v %v", report, err)
+		}
+	})
+	t.Run("identity arrives after cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := clientForDirectory(t.TempDir(), coordinator)
+		client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/service" {
+				t.Fatalf("late identity permitted another call: %s", r.URL.Path)
+			}
+			cancel()
+			writeJSON(w, http.StatusOK, ServiceIdentity{JointCheckVersion: jointCheckVersion, JointCheckInstance: "late"})
+		})}
+		report, err := run(ctx, client)
+		if !errors.Is(err, context.Canceled) || report.Blocker != "context canceled" ||
+			report.ReadyForDecision || !strings.Contains(report.NextAction, "when ready") {
+			t.Fatalf("canceled inspection: %+v %v", report, err)
+		}
+	})
 }
 
 func TestJointCheckInspectionUsesLatestSelectedRequestsAndRejectsServiceReplacement(t *testing.T) {
@@ -123,10 +172,16 @@ func TestJointCheckRefusesWriterGrantsFromList(t *testing.T) {
 }
 
 func TestJointReviewRefusesStaleOrMissingInstanceBeforeAdmission(t *testing.T) {
-	server := serverFor(nil, coordinator)
-	for _, body := range []string{`{}`, `{"instance":"previous-service"}`, `{"instance":"previous-service","version":3}`} {
+	mux := http.NewServeMux()
+	registerJointReview(mux, nil, ServiceIdentity{JointCheckVersion: jointCheckVersion, JointCheckInstance: "current"})
+	for _, body := range []string{
+		`{}`,
+		fmt.Sprintf(`{"version":%d}`, jointCheckVersion),
+		fmt.Sprintf(`{"instance":"previous-service","version":%d}`, jointCheckVersion),
+		`{"instance":"current","version":4}`,
+	} {
 		rec := httptest.NewRecorder()
-		server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v4/joint-review", strings.NewReader(body)))
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v4/joint-review", strings.NewReader(body)))
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "incompatible joint-check") {
 			t.Fatalf("older or replaced service: %d %s", rec.Code, rec.Body)
 		}

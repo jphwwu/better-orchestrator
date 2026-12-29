@@ -17,9 +17,10 @@ import (
 	"github.com/jphwwu/better-orchestrator/internal/sandbox"
 )
 
-// The joint check reuses the service's read-only worker and request evidence.
-// A version match establishes that both sides support those semantics.
-const jointCheckVersion = 4
+// A version match covers the read-only evidence and the recovery guidance
+// in reports produced by the service for combined review.
+const jointCheckVersion = 5
+const jointCheckCompatibleBuilds = "Use compatible CLI and shared service builds, then rerun joint-check."
 
 func (c *Client) JointCheck(ctx context.Context, repository string, workerIDs []string, options core.JointReviewOptions) (core.JointCheckReport, error) {
 	return c.jointCheck(ctx, repository, workerIDs, nil, options)
@@ -74,7 +75,7 @@ func (c *Client) jointCheck(ctx context.Context, repository string, workerIDs, r
 	}
 	changes, err := reader.inspect(ctx)
 	if err != nil {
-		return core.JointCheckReport{}, err
+		return blockedJointInspection(repository, err)
 	}
 	for i, id := range requestIDs {
 		if changes[i].RequestID != id {
@@ -106,12 +107,18 @@ func (c *Client) jointCheck(ctx context.Context, repository string, workerIDs, r
 		return report, errors.New(report.Blocker)
 	}
 	if err := reader.verifyService(ctx); err != nil {
-		return core.JointCheckReport{}, err
+		return blockedJointInspection(repository, err)
 	}
 	if !report.MatchesJointReview(repository, changes) {
 		return core.JointCheckReport{}, errors.New("incomplete joint review response. Inspect with the same --submission-id")
 	}
 	return report, nil
+}
+
+func blockedJointInspection(repository string, err error) (core.JointCheckReport, error) {
+	report := core.JointCheckReport{Repository: repository, NextAction: "Inspect the selected writers and rerun joint-check."}
+	report.SetBlocker(err)
+	return report, err
 }
 
 func jointRunner(repository string) (core.JointCheckInput, error) {
@@ -199,7 +206,7 @@ func (req jointReviewRequest) run(ctx context.Context, s *core.Service, owner st
 		return changes, nil
 	}
 	if _, err := inspect(ctx); err != nil {
-		return core.JointCheckReport{}, err
+		return blockedJointInspection(req.Repository, err)
 	}
 	input, err := jointRunner(req.Repository)
 	if err != nil {
@@ -221,9 +228,12 @@ func (r *jointCheckReader) inspect(ctx context.Context) ([]core.RequestChanges, 
 	}
 	list, err := r.client.List(ctx, false)
 	if err != nil {
-		return nil, err
+		return nil, jointServiceReadError(ctx, err, "Inspect the reported service error before retrying joint-check.")
 	}
-	changes, err := inspectJointSelection(ctx, list, r.workerIDs, "", r.client.InspectRequestChanges)
+	changes, err := inspectJointSelection(ctx, list, r.workerIDs, "", func(ctx context.Context, id string, patch bool) (core.RequestChanges, error) {
+		change, err := r.client.InspectRequestChanges(ctx, id, patch)
+		return change, jointServiceReadError(ctx, err, "")
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -281,28 +291,61 @@ func jointCheckHostScope(worker core.Worker) error {
 		return nil
 	}
 	// Any command can execute code contributed by both writers.
-	return fmt.Errorf("writer %s, request %s: joint-check cannot reproduce writer-specific host access (%s); select writers whose checks need no extra host access",
-		worker.ID, worker.LatestRequestID, strings.Join(grants, ", "))
+	return &core.JointCheckBlocker{
+		Cause: fmt.Errorf("writer %s, request %s: joint-check cannot reproduce writer-specific host access (%s)",
+			worker.ID, worker.LatestRequestID, strings.Join(grants, ", ")),
+		NextAction: "Select writers whose checks need no extra host access, then rerun joint-check.",
+	}
 }
 
 func (r *jointCheckReader) verifyService(ctx context.Context) error {
 	identity, err := r.client.ServiceIdentity(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if errors.Is(err, ErrServiceBuildUnsupported) {
-		return errors.New("shared service is too old for joint-check; use compatible CLI and service builds")
+		return &core.JointCheckBlocker{Cause: errors.New("shared service is too old for joint-check"), NextAction: jointCheckCompatibleBuilds}
 	}
 	if err != nil {
-		return err
+		return jointServiceReadError(ctx, err, "Check the shared service identity response, then rerun joint-check.")
 	}
 	if identity.JointCheckVersion != jointCheckVersion {
-		return fmt.Errorf("incompatible joint-check version: CLI %d, service %d (%s); use compatible CLI and service builds",
-			jointCheckVersion, identity.JointCheckVersion, identity.Build)
+		return &core.JointCheckBlocker{
+			Cause: fmt.Errorf("incompatible joint-check version: CLI %d, service %d (%s)",
+				jointCheckVersion, identity.JointCheckVersion, identity.Build),
+			NextAction: jointCheckCompatibleBuilds,
+		}
 	}
 	if identity.JointCheckInstance == "" {
-		return errors.New("shared service did not identify this joint-check instance; use compatible CLI and service builds")
+		return &core.JointCheckBlocker{Cause: errors.New("shared service did not identify this joint-check instance"), NextAction: jointCheckCompatibleBuilds}
 	}
 	if r.service.JointCheckInstance != "" && identity != r.service {
-		return errors.New("shared service changed during joint-check; rerun with the current service")
+		return &core.JointCheckBlocker{
+			Cause:      errors.New("shared service changed during joint-check"),
+			NextAction: "Rerun joint-check with the current shared service.",
+		}
 	}
 	r.service = identity
 	return nil
+}
+
+func jointServiceReadError(ctx context.Context, err error, fallback string) error {
+	if err == nil {
+		return nil
+	}
+	var transport *transportError
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, errOlderService):
+		return &core.JointCheckBlocker{Cause: err, NextAction: jointCheckCompatibleBuilds}
+	case errors.Is(err, errUnreachable):
+		return &core.JointCheckBlocker{Cause: err, NextAction: "Make the shared service reachable, then rerun joint-check."}
+	case errors.As(err, &transport):
+		return &core.JointCheckBlocker{Cause: err, NextAction: "Check the shared service socket and retry the inspection."}
+	case fallback != "":
+		return &core.JointCheckBlocker{Cause: err, NextAction: fallback}
+	default:
+		return err
+	}
 }

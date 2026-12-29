@@ -283,7 +283,7 @@ func TestGuideJourney(t *testing.T) {
 func TestGuideJointSelectionAndRestart(t *testing.T) {
 	gateDir := t.TempDir()
 	t.Setenv(guideJointGatesEnv, gateDir)
-	h := newSessionFixture(t)
+	h := newSessionFixtureWithHandler(t, nil)
 	release := newGuideJointGates(t, gateDir)
 	base := commitInitialFile(h)
 	owner := inCodexThread(h, deliveryOwnerSession)

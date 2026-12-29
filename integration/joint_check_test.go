@@ -17,7 +17,7 @@ import (
 )
 
 func TestCLIJointCheckKeepsRepliesUndeliveredAndBlocksAnInteraction(t *testing.T) {
-	h := inCodexThread(newSessionFixture(t), deliveryOwnerSession)
+	h := inCodexThread(newSessionFixtureWithHandler(t, nil), deliveryOwnerSession)
 	base, args, latest, reviewer := prepareCLIJointCheck(h, "test ! -f alpha || test ! -f beta")
 	refs := gitInCheckout(h, h.repo, "show-ref")
 	worktrees := gitInCheckout(h, h.repo, "worktree", "list", "--porcelain")
@@ -49,6 +49,13 @@ func TestCLIJointCheckKeepsRepliesUndeliveredAndBlocksAnInteraction(t *testing.T
 }
 
 func prepareCLIJointCheck(h *harness, check string) (string, []string, []testReceipt, testReceipt) {
+	h.t.Helper()
+	base, args, latest := prepareCLIJointWriters(h, check)
+	reviewer := reviewCLIJointWriter(h, latest[0].RequestID)
+	return base, args, latest, reviewer
+}
+
+func prepareCLIJointWriters(h *harness, check string) (string, []string, []testReceipt) {
 	t := h.t
 	t.Helper()
 	base := commitInitialFile(h)
@@ -75,22 +82,119 @@ func prepareCLIJointCheck(h *harness, check string) (string, []string, []testRec
 		})
 		waitForDeliveryWorkerReady(h, writer.WorkerID)
 	}
-	reviewer := cliJSON[testReceipt](h, "review", latest[0].RequestID, "--reviewer-runtime", "codex")
-	pollUntil(t, func() bool {
-		return cliJSON[core.RequestChanges](h, "changes", latest[0].RequestID).Acceptance.ReviewVerified
-	})
 	for _, request := range latest {
-		if changes := cliJSON[core.RequestChanges](h, "changes", request.RequestID); !changes.Acceptance.Ready {
+		if changes := cliJSON[core.RequestChanges](h, "changes", request.RequestID); !changes.Acceptance.Ready || changes.Review != nil {
 			t.Fatalf("individual evidence did not pass: %+v", changes)
 		}
 	}
 
 	args := []string{"joint-check", "--repo", h.repo, alpha.WorkerID, beta.WorkerID}
-	return base, args, latest, reviewer
+	return base, args, latest
+}
+
+func reviewCLIJointWriter(h *harness, id string) testReceipt {
+	t := h.t
+	t.Helper()
+	reviewer := cliJSON[testReceipt](h, "review", id, "--reviewer-runtime", "codex")
+	pollUntil(t, func() bool {
+		change := cliJSON[core.RequestChanges](h, "changes", id)
+		return change.Acceptance.Ready && change.Acceptance.ReviewVerified
+	})
+	return reviewer
+}
+
+func TestCLIJointCheckNamesMissingIndividualReviewAndPendingChanges(t *testing.T) {
+	h := inCodexThread(newSessionFixtureWithHandler(t, nil), deliveryOwnerSession)
+	_, args, latest := prepareCLIJointWriters(h, "test -f shared.txt")
+	reportFor := func(args []string) core.JointCheckReport {
+		t.Helper()
+		out, err := h.command(args...).Output()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("expected a blocked inspection: %s %v", out, err)
+		}
+		var report core.JointCheckReport
+		if err := json.Unmarshal(out, &report); err != nil {
+			t.Fatalf("decode joint report: %v, output %s, stderr %s", err, out, exit.Stderr)
+		}
+		if report.ChecksPassed || report.ReadyForDecision || report.Tree != "" || report.CombinedReview != nil {
+			t.Fatalf("blocked selection advanced to checking or review: %+v", report)
+		}
+		return report
+	}
+	// A coordinator may lose its output before reading the blocker. The next
+	// readers can inspect either order without consuming the writers' replies.
+	loseTargetedDelivery(t, h, args...)
+	reversed := slices.Clone(args)
+	slices.Reverse(reversed[len(reversed)-2:])
+	start := slices.Insert(slices.Clone(args), 1, "--submission-id", "pair", "--reviewer-runtime", "codex")
+	for _, selection := range []struct {
+		args   []string
+		writer testReceipt
+	}{{args, latest[0]}, {reversed, latest[1]}, {start, latest[0]}} {
+		writer := selection.writer
+		report := reportFor(selection.args)
+		if !strings.Contains(report.Blocker, "no selected writer has an exact independent review") ||
+			!strings.Contains(report.NextAction, "Request an independent review") ||
+			!strings.Contains(report.Blocker, writer.RequestID) || !strings.Contains(report.NextAction, writer.RequestID) ||
+			strings.Contains(report.NextAction, "service") {
+			t.Fatalf("missing review for %s: %+v", writer.RequestID, report)
+		}
+	}
+	terminal := openTerminalWith(h, 30, 120, args...)
+	var exit *exec.ExitError
+	if err := <-terminal.done; !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("PTY inspection did not exit with a blocker: %v", err)
+	}
+	pollUntil(t, func() bool {
+		out := terminal.contents()
+		return strings.Contains(out, "no selected writer has an exact independent review") &&
+			strings.Contains(out, "Request an independent review of writer "+latest[0].WorkerID+", current request "+latest[0].RequestID)
+	})
+	checkout := findWritingCheckout(t, cliJSON[listedWorktrees](h, "list"), latest[0].WorkerID)
+	writeTestFile(t, filepath.Join(checkout.Path, "alpha"), "pending fixture change\n")
+	report := reportFor(reversed)
+	changes := cliJSON[core.RequestChanges](h, "changes", latest[0].RequestID)
+	if changes.Acceptance.Ready || !strings.Contains(report.Blocker, "uncommitted changes") ||
+		!strings.Contains(report.Blocker, latest[0].RequestID) ||
+		!strings.Contains(report.NextAction, changes.Acceptance.NextAction) || strings.Contains(report.NextAction, "service") {
+		t.Fatalf("pending writer changes: %+v, acceptance: %+v", report, changes.Acceptance)
+	}
+	first, second := startDeliveryWait(h), startDeliveryWait(h)
+	a, b := <-first, <-second
+	if a.bundle(t) != b.bundle(t) {
+		t.Fatal("competing readers received different delivery bundles")
+	}
+	for _, delivery := range []deliveryOutput{a, b} {
+		results := delivery.requests(t)
+		if len(results) != 4 {
+			t.Fatalf("joint-check consumed a reply or started an unexpected request: %+v", results)
+		}
+		for _, writer := range latest {
+			if !slices.ContainsFunc(results, func(result testRequest) bool { return result.testReceipt == writer }) {
+				t.Fatalf("writer request %s missing from %+v", writer.RequestID, results)
+			}
+		}
+	}
+
+	alphaFile := filepath.Join(checkout.Path, "alpha")
+	writeTestFile(t, alphaFile, "fixture change\n")
+	reviewCLIJointWriter(h, latest[0].RequestID)
+	current := cliJSON[core.JointCheckReport](h, args...)
+	if !current.ChecksPassed || current.ReadyForDecision || len(current.Writers) != 2 ||
+		len(current.Writers[0].Results) != 1 || len(current.Writers[1].Results) != 1 {
+		t.Fatalf("current individual review should allow both checks and leave the manual decision blocked: %+v", current)
+	}
+	writeTestFile(t, alphaFile, "change after review\n")
+	stale := reportFor(args)
+	if !strings.Contains(stale.Blocker, "review revision stale") || !strings.Contains(stale.Blocker, latest[0].RequestID) ||
+		strings.Contains(stale.NextAction, "service") {
+		t.Fatalf("stale individual review: %+v", stale)
+	}
 }
 
 func TestCLIJointCheckCleansUpAfterClientDeath(t *testing.T) {
-	h := inCodexThread(newSessionFixture(t), deliveryOwnerSession)
+	h := inCodexThread(newSessionFixtureWithHandler(t, nil), deliveryOwnerSession)
 	token := rand.Text()
 	started, release := token+"-started", token+"-release"
 	check := `if test -f alpha && test -f beta; then touch "$TMPDIR/` + started + `"; while ! test -f "$TMPDIR/` + release + `"; do sleep 0.1; done; fi`
@@ -147,7 +251,7 @@ func TestCLIJointCheckCleansUpAfterClientDeath(t *testing.T) {
 }
 
 func TestCLIJointReviewLosesReceiptAndReplaysAcrossReaders(t *testing.T) {
-	h := inCodexThread(newSessionFixture(t), deliveryOwnerSession)
+	h := inCodexThread(newSessionFixtureWithHandler(t, nil), deliveryOwnerSession)
 	_, args, latest, individual := prepareCLIJointCheck(h, "test -f shared.txt")
 	refs := gitInCheckout(h, h.repo, "show-ref")
 	inspect := slices.Insert(slices.Clone(args), 1, "--submission-id", "pair")
@@ -221,7 +325,7 @@ func TestCLIJointReviewLosesReceiptAndReplaysAcrossReaders(t *testing.T) {
 }
 
 func TestCLIJointReviewRefusesDifferentRepoAndMovedWriter(t *testing.T) {
-	h := inCodexThread(newSessionFixture(t), deliveryOwnerSession)
+	h := inCodexThread(newSessionFixtureWithHandler(t, nil), deliveryOwnerSession)
 	token := rand.Text()
 	check := `if test -f alpha && test -f beta; then touch "$TMPDIR/` + token + `"; while ! test -f "$TMPDIR/release"; do sleep 0.1; done; fi`
 	_, args, latest, _ := prepareCLIJointCheck(h, check)

@@ -264,27 +264,35 @@ func TestJointCheckExplainsUnverifiableFilteredCheckout(t *testing.T) {
 
 func TestJointCheckBlocksConflictDirtyBaseAndMissingEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		name, reason string
-		conflict     bool
-		edit         func(*jointCheckFixture)
+		name, reason, action string
+		conflict             bool
+		edit                 func(*jointCheckFixture)
 	}{
-		{name: "conflict", reason: `joint merge conflicts in ["shared"]`, conflict: true},
-		{name: "dirty target", reason: "is dirty", edit: func(f *jointCheckFixture) { f.write(f.repo, "dirty", "dirt") }},
-		{name: "dirty writer", reason: "writer revision changed", edit: func(f *jointCheckFixture) {
+		{name: "conflict", reason: `joint merge conflicts in ["shared"]`, action: "Resolve the named conflict", conflict: true},
+		{name: "dirty target", reason: "is dirty", action: "Use a clean checkout", edit: func(f *jointCheckFixture) { f.write(f.repo, "dirty", "dirt") }},
+		{name: "dirty writer", reason: "writer revision changed", action: "Inspect the current writer", edit: func(f *jointCheckFixture) {
 			f.write(f.changes[0].Worktree.Path, "dirty", "dirt")
 		}},
-		{name: "moved base", reason: "differs from target", edit: func(f *jointCheckFixture) {
+		{name: "moved base", reason: "differs from target", action: "writers checked against its current base", edit: func(f *jointCheckFixture) {
 			f.write(f.repo, "shared", "new base\n")
 			f.git(f.repo, "add", "shared")
 			f.commit(f.repo, "move target")
 		}},
-		{name: "missing check", reason: "passing check", edit: func(f *jointCheckFixture) { f.changes[1].Check = nil }},
-		{name: "missing any review", reason: "no selected writer", edit: func(f *jointCheckFixture) {
+		{name: "missing check", reason: "passing check", action: "Inspect changes for writer writer-beta, request request-beta", edit: func(f *jointCheckFixture) { f.changes[1].Check = nil }},
+		{name: "missing any review", reason: "no selected writer", action: "independent review of writer writer-alpha, current request request-alpha-after-requirements-change", edit: func(f *jointCheckFixture) {
 			f.changes[0].Review = nil
 			f.changes[0].Acceptance.ReviewRequired, f.changes[0].Acceptance.ReviewVerified = false, false
 		}},
-		{name: "review of prior requirements", reason: "exact independent review identity", edit: func(f *jointCheckFixture) {
+		{name: "review of prior requirements", reason: "independent review is stale", action: "current request request-alpha-after-requirements-change", edit: func(f *jointCheckFixture) {
 			f.changes[0].Review.WriterRequestID = "prior-request"
+		}},
+		{name: "review of prior revision", reason: "independent review is stale", action: "current request request-alpha-after-requirements-change", edit: func(f *jointCheckFixture) {
+			f.changes[0].Review.Revision.Head = f.base
+		}},
+		{name: "required review pending", reason: "review pending", action: "Wait for the independent review", edit: func(f *jointCheckFixture) {
+			f.changes[0].Acceptance.Ready = false
+			f.changes[0].Acceptance.Blockers = []string{"review pending"}
+			f.changes[0].Acceptance.NextAction = "Wait for the independent review and inspect again."
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -293,10 +301,23 @@ func TestJointCheckBlocksConflictDirtyBaseAndMissingEvidence(t *testing.T) {
 				tc.edit(f)
 			}
 			report, err := f.run(t.Context(), nil)
-			if err == nil || report.ChecksPassed || !strings.Contains(report.Blocker, tc.reason) || report.NextAction == "" || f.runs != 0 {
+			if err == nil || report.ChecksPassed || report.ReadyForDecision || !strings.Contains(report.Blocker, tc.reason) ||
+				!strings.Contains(report.NextAction, tc.action) || f.runs != 0 {
 				t.Fatalf("blocked check: %+v, runs %d, %v", report, f.runs, err)
 			}
 		})
+	}
+}
+
+func TestJointCheckReportsCheckRunnerFailure(t *testing.T) {
+	f := newJointCheckFixture(t, false)
+	runnerErr := errors.New("fixture could not reserve a heavy slot")
+	report, err := f.run(t.Context(), func(context.Context, sandbox.HostCommand) (sandbox.CommandRun, error) {
+		return sandbox.CommandRun{}, runnerErr
+	})
+	if !errors.Is(err, runnerErr) || report.ReadyForDecision || report.ChecksPassed || f.runs != 1 ||
+		!strings.Contains(report.Blocker, runnerErr.Error()) || !strings.Contains(report.NextAction, "check runner error") {
+		t.Fatalf("check runner error: %+v, runs %d, %v", report, f.runs, err)
 	}
 }
 
