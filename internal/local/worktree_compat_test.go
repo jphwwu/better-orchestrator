@@ -1,10 +1,38 @@
 package local
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 )
+
+func TestOwnedCloseDoesNotFallBackToTheLegacyRoute(t *testing.T) {
+	client := clientForDirectory(t.TempDir(), coordinator)
+	var paths []string
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/workers/worker/close" {
+			writeJSON(w, http.StatusOK, map[string]string{"worker_id": "worker"})
+			return
+		}
+		http.NotFound(w, r)
+	})}
+
+	result, err := client.CloseOwnedWorker(t.Context(), "worker")
+	if !errors.Is(err, errOlderService) || result.WorkerID != "" || len(paths) != 1 || paths[0] != "/v2/workers/worker/close" {
+		t.Fatalf("owned close on older service: result %+v, error %v, routes %v", result, err, paths)
+	}
+}
+
+func TestOwnedCloseDoesNotRetryWhenTheResponseIsLost(t *testing.T) {
+	client, sent := lostServiceClient(t, io.EOF)
+	result, err := client.CloseOwnedWorker(t.Context(), "worker")
+	if err == nil || !strings.Contains(err.Error(), "check list_workers") || result.WorkerID != "" || sent.Load() != 1 {
+		t.Fatalf("owned close without a reply: result %+v, error %v, requests %d", result, err, sent.Load())
+	}
+}
 
 func TestWorktreeActionsNameThePrivateSessionOnAnOlderMCPService(t *testing.T) {
 	client := UserClientFor(SessionInfo{ID: "private", StateDir: t.TempDir()})

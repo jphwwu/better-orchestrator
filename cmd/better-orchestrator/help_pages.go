@@ -1015,9 +1015,16 @@ then be picked up with wait --any.`,
 		summary: "Archive an idle worker owned by this conversation.",
 		usage:   []string{"close WORKER_ID [--wait]"},
 		description: `Archive an idle shared-service worker you own and print its worker ID,
-name and where it went (the archive, TUI Ctrl+Y). History stays available.
-Check the result for worktree and branch removal. Local writer output in
-.bo-out/ at the worktree root keeps both, even when Git ignores it.
+name and where it went (the archive, TUI Ctrl+Y). CLI close requires the
+worker's owning conversation. To archive a worker from a terminal without
+a conversation, open better-orchestrator tui, select the worker, press F1,
+and confirm with Enter when you are done with it.
+
+Archiving saves the conversation. Worktree and branch removal has separate
+checks. A local merge alone does not qualify. Check the close result to see
+what was kept or removed. Local writer output in .bo-out/ at the worktree
+root keeps both, even when Git ignores it.
+
 For a worker still canceling, use --wait to wait up to 30 seconds for it
 to become ready and then close it.`,
 		options: `Options
