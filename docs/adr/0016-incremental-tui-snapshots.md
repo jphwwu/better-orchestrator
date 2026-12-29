@@ -12,6 +12,8 @@ The service compares the projected rows under the state mutex and assigns a revi
 
 The bare snapshot route and its run filter still serve the original JSON for older TUIs and `ps`. An older shared or private service ignores the new query parameters and returns the original snapshot, which a current TUI can read. The service still accepts the original `view=1` request for older TUIs. A current TUI against a service that only knows `view=1` reads the original full snapshot until the service is updated. The coordinator socket still has no snapshot route.
 
+An incremental response with `no_live_workers: true` explicitly confirms that the unfiltered worker list is empty. The TUI uses this field from a successful refresh of its selected session for the first-run guide. An unchanged response preserves the confirmation from the last successful refresh. Clients still read older snapshots without this field for ordinary navigation.
+
 ## Measurement
 
 `BenchmarkTUISnapshotRefresh` creates 11 workers with 44 completed requests and about 114 MB of reply and tool output. It exercises the real HTTP handler and client in memory. The busy fixture also runs a held turn for each worker through a scripted Codex App Server. Once the turns are ready, they stream no replies or tool output during the measurement. Run the benchmark and inspect the two profile labels to compare both refresh paths on the same histories.

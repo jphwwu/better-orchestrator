@@ -9,9 +9,18 @@ import (
 )
 
 const directPreviewLabel = "Direct CLI preview"
+const emptyScopeHint = "No session has a worker of this repository. Press F12 to show all repositories."
 
 func (m model) setupShown() bool {
-	return m.discovered && m.current == "" && m.discoverErr == nil
+	if !m.discovered || m.discoverErr != nil {
+		return false
+	}
+	if m.current == "" {
+		return !m.discoverIncomplete && len(m.allTabs) == 0
+	}
+	tab, ok := m.currentTab()
+	return ok && m.sessionEmpty && !m.scopeActive() && len(m.data.Workers) == 0 &&
+		len(tab.snapshot().Workers) == 0 && len(tab.subagents) == 0
 }
 
 func (m model) claudeRegistration() string {
@@ -34,8 +43,12 @@ func (m model) directPreviewLines() []string {
 // unwrapped text. The user runs the commands in another terminal.
 func (m model) setupLines(width int) []string {
 	s := m.theme()
+	heading := "No running sessions yet"
+	if m.current != "" {
+		heading = "No live workers in this session"
+	}
 	lines := []string{
-		s.accent.Render("No running sessions yet"),
+		s.accent.Render(heading),
 		s.bold.Render("Direct CLI · better-orchestrator start · " + m.keys.ctrl("P") + " Copy preview"),
 		s.text.Render("Codex works without Claude Code or MCP."),
 		s.text.Render("Sign in: codex login · copilot login"),
@@ -86,7 +99,10 @@ func (m model) setupLines(width int) []string {
 	)
 	if m.scopeActive() {
 		lines = append([]string{s.accent.Render("Showing " + m.scope.Name + " only"),
-			s.muted.Render("No session has a worker of this repository. Press F12 to show all repositories."), ""}, lines...)
+			s.muted.Render(emptyScopeHint), ""}, lines...)
+	}
+	if m.current != "" && m.closedWorkers > 0 {
+		lines = append(lines, "", s.muted.Render(m.emptyListText()))
 	}
 
 	var wrapped []string

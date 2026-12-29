@@ -14,7 +14,9 @@ import (
 // SnapshotView is one TUI's last successful refresh. Each new view leaves
 // its predecessor intact for commands still in flight.
 type SnapshotView struct {
-	Data     core.Snapshot
+	Data          core.Snapshot
+	NoLiveWorkers bool
+
 	revision string
 	worker   string
 	legacy   bool
@@ -97,6 +99,7 @@ func (view SnapshotView) apply(update core.TUISnapshotDelta, worker string, outp
 	}
 	if update.Revision != "" {
 		view.revision = update.Revision
+		view.NoLiveWorkers = update.NoLiveWorkers
 	}
 	if update.WorkerIDs != nil {
 		view.order = *update.WorkerIDs

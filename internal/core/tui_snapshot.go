@@ -43,6 +43,9 @@ type TUISnapshotDelta struct {
 	Details   map[string]TUIDetails `json:"details,omitempty"`
 	Replies   map[string]string     `json:"replies,omitempty"`
 	Outputs   []TUIToolOutput       `json:"outputs,omitempty"`
+
+	// NoLiveWorkers confirms that the unfiltered worker list is empty.
+	NoLiveWorkers bool `json:"no_live_workers,omitempty"`
 }
 
 type TUIDetails struct {
@@ -136,6 +139,7 @@ func (s *Service) TUISnapshot(query TUISnapshotQuery) *TUISnapshotDelta {
 
 func (s *Service) observeTUISummary(state *tuiSnapshotState, delta *TUISnapshotDelta, since, next uint64) {
 	workers := s.workerSnapshotsLocked()
+	delta.NoLiveWorkers = len(workers) == 0
 	order := make([]string, 0, len(workers))
 	for _, w := range workers {
 		order = append(order, w.ID)
