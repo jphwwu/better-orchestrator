@@ -1605,7 +1605,9 @@ func (m model) renderHistory(width int) historyView {
 			continue
 		}
 		view.section = historySectionKey{}
-		if !m.compactConversation() || requestID != worker.RequestIDs[0] {
+		// In a three-row history the status, heading and first prompt line
+		// must fit together when scrolling to the top.
+		if requestID != worker.RequestIDs[0] || (!m.compactConversation() && m.historyHeight() > 3) {
 			view.add(lineTarget{}, "")
 		}
 		view.section = m.historyKey(worker.ID, requestID, historyPrompt)

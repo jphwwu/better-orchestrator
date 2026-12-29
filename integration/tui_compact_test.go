@@ -35,6 +35,11 @@ func TestCompactChatSwitchInNarrowPTY(t *testing.T) {
 	terminal.typeKeys(t, "\x1b")
 	terminal.expectScreen(t, rows, columns, "return from worker question", screenHas("Compact ·"))
 	terminal.typeKeys(t, "\x1bv")
+	terminal.expectScreen(t, rows, columns, "selected conversation after switching back",
+		screenHas("Test scan", "Message this worker"))
+	// At 60 × 14 the question and its status can fill the three visible
+	// history rows. Scroll to the original prompt without resizing.
+	terminal.typeKeys(t, strings.Repeat("\x15", 10)) // Ctrl+U
 	terminal.expectScreen(t, rows, columns, "the selected worker's full task and message input",
 		screenHas("Review the Quick Start examples for clarity.", "Message this worker"))
 	terminal.typeKeys(t, "Second draft")

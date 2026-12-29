@@ -174,8 +174,12 @@ func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name strin
 		detail += " " + age
 	}
 	detail = model + partSeparator + detail
-	if width >= 50 && resultDetail != "" && lipgloss.Width(detail+partSeparator+resultDetail) <= detailWidth {
+	if resultDetail != "" && lipgloss.Width(detail+partSeparator+resultDetail) <= detailWidth {
 		detail += partSeparator + resultDetail
+	} else if older := info.olderFailuresText(); older != "" && lipgloss.Width(model+partSeparator+older) <= detailWidth {
+		// In the sidebar the title already names the current outcome.
+		// Keep the previous failure count visible across a successful retry.
+		detail = model + partSeparator + older
 	}
 	if room := detailWidth - lipgloss.Width(detail+partSeparator); room >= minCardBranchCells && !m.isNarrow() {
 		if branch := s.branchRow(info, room, base); branch != "" {

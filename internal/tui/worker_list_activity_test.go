@@ -146,6 +146,22 @@ func TestWorkerListActivityDistinguishesOwnershipAndRecovery(t *testing.T) {
 	}
 }
 
+func TestWorkerOverviewCountsTheOwnerOfNativeAndManagedAgentsOnce(t *testing.T) {
+	m := workerActivityModel(120, 32)
+	m.sessions[0].subagents = []local.ClaudeSubagent{{
+		ID: "native", ConversationID: m.data.Workers[0].OwnerID,
+	}}
+	if got := m.workerOverview(); got.sessions != 3 || got.agents != 7 {
+		t.Fatalf("shared conversation counted twice: %+v", got)
+	}
+	private := conversationTab("private", "Planner", "claude-session", "Tasks")
+	private.subagents = []local.ClaudeSubagent{{ID: "private-native", ConversationID: private.info.ID}}
+	m.sessions = append(m.sessions, private)
+	if got := m.workerOverview(); got.sessions != 4 || got.agents != 10 {
+		t.Fatalf("private conversation counted twice: %+v", got)
+	}
+}
+
 func TestWorkerOverviewDoesNotGiveAllClearForPartialData(t *testing.T) {
 	m := workerActivityModel(80, 24)
 	want := workerOverviewCounts{sessions: 3, agents: 6, active: 3, quiet: 1, questions: 1, coordinator: 1, failedChecks: 1}

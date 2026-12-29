@@ -84,7 +84,7 @@ func (m model) workerList(width int, g geometry) []string {
 			marker = " " + marker
 		}
 		switch {
-		case m.showsSectionHeaders(), entry.rows == workerEntryRows && worker.ListActivity != nil:
+		case m.showsSectionHeaders(), entry.rows == workerEntryRows && worker.ListActivity != nil && (g.compact || !m.flatWorkerList()):
 			lines = append(lines, list.groupedWorkerEntry(worker, info, width, entry.selected, marker)...)
 		case entry.rows == workerCardRows:
 			lines = append(lines, s.workerCard(worker, info, width, entry.selected, marker)...)

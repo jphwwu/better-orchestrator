@@ -17,6 +17,7 @@ type cancellation struct {
 }
 
 type canceledMessage struct {
+	service    serviceIdentity
 	sessionID  string
 	workerID   string
 	requestIDs []string
@@ -151,6 +152,7 @@ func (m *model) cancelWorkerByID(workerID string) tea.Cmd {
 }
 
 func (m model) cancelWork(sessionID, workerID string, client *local.Client) tea.Cmd {
+	service := m.messagesFor(sessionID).service
 	return func() tea.Msg {
 		// The answer waits for the runtime to stop and the WIP commit.
 		const requestTimeout = 40 * time.Second
@@ -161,12 +163,15 @@ func (m model) cancelWork(sessionID, workerID string, client *local.Client) tea.
 		if err == nil && result.WorkerID != workerID {
 			err = fmt.Errorf("cancellation unconfirmed for %s", workerID)
 		}
-		return canceledMessage{sessionID: sessionID, workerID: workerID, requestIDs: result.RequestIDs, err: err}
+		return canceledMessage{service: service, sessionID: sessionID, workerID: workerID, requestIDs: result.RequestIDs, err: err}
 	}
 }
 
 func (m *model) finishCancellation(msg canceledMessage) tea.Cmd {
 	messages := m.messagesFor(msg.sessionID)
+	if msg.service != (serviceIdentity{}) && msg.service != messages.service {
+		return nil
+	}
 	pending, ok := messages.cancellations[msg.workerID]
 	if !ok {
 		return nil

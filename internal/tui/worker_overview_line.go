@@ -46,7 +46,16 @@ func (m model) workerOverview() workerOverviewCounts {
 			data = m.data
 		}
 		for _, agent := range tab.subagents {
-			conversations[conversation{owner: agent.ConversationID}] = true
+			// A native agent can share the conversation of a BO worker.
+			id := conversation{session: tab.info.ID}
+			if tab.info.Shared || agent.ConversationID != tab.info.ID {
+				id.owner = agent.ConversationID
+			}
+			if agent.ConversationID == "" {
+				counts.partial = true
+			} else {
+				conversations[id] = true
+			}
 			counts.agents++
 			switch {
 			case agent.Lost:
@@ -143,14 +152,25 @@ func (m model) workerOverviewLine() string {
 		}
 	}
 	activity := fmt.Sprintf("%d active %d quiet", counts.active, counts.quiet)
-	questions := fmt.Sprintf("Q%d %d coord %d?", counts.questions, counts.coordinator, counts.unassigned)
-	checks := fmt.Sprintf("%d check ✕", counts.failedChecks)
-	wide := []string{
-		coverage, countLabel(counts.sessions, "session"), countLabel(counts.agents, "agent"),
-		activity,
-		countLabel(counts.questions, "question"), fmt.Sprintf("%d to coordinator", counts.coordinator),
-		fmt.Sprintf("%d owner unknown", counts.unassigned), countLabel(counts.failedChecks, "failed check"), personal,
+	questions := fmt.Sprintf("%d coord", counts.coordinator)
+	if counts.unassigned > 0 {
+		questions += fmt.Sprintf(" %d unknown", counts.unassigned)
 	}
+	checks := fmt.Sprintf("%d check ✕", counts.failedChecks)
+	wide := []string{coverage, countLabel(counts.sessions, "session"), countLabel(counts.agents, "agent"), activity}
+	if counts.questions > 0 {
+		wide = append(wide, countLabel(counts.questions, "question"))
+	}
+	if counts.coordinator > 0 {
+		wide = append(wide, fmt.Sprintf("%d to coordinator", counts.coordinator))
+	}
+	if counts.unassigned > 0 {
+		wide = append(wide, fmt.Sprintf("%d owner unknown", counts.unassigned))
+	}
+	if counts.failedChecks > 0 {
+		wide = append(wide, countLabel(counts.failedChecks, "failed check"))
+	}
+	wide = append(wide, personal)
 	compact := []string{coverage,
 		countLabel(counts.sessions, "session") + " " + countLabel(counts.agents, "agent"),
 		activity, questions, checks, personal}

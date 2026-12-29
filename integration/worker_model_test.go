@@ -213,7 +213,7 @@ func TestTUIShowsDistinctCodexModelVersions(t *testing.T) {
 		terminal.typeKeys(t, "\x0c")
 	}
 	terminal.expectScreen(t, rows, columns, "both versions in the grouped list",
-		screenHas("Codex · astra 6.2 · medium", "Codex · astra 6.3 · medium"))
+		screenHas("Cx ✓astra 6.2 M", "Cx ✓astra 6.3 M"))
 	terminal.typeKeys(t, "\x0c")
 	terminal.expectScreen(t, rows, columns, "both versions in the MODEL column", func(screen string) bool {
 		if !strings.Contains(screen, "MODEL") {

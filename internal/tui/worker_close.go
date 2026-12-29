@@ -29,6 +29,7 @@ type workerCloseClient interface {
 }
 
 type workerClosedMessage struct {
+	service   serviceIdentity
 	sessionID string
 	workerID  string
 	err       error
@@ -173,7 +174,7 @@ func (m *model) closeWorker(client workerCloseClient, workerID string, section *
 	m.closingWorkers[workerID] = true
 	m.review, m.question, m.changes = nil, nil, nil
 	m.attentionNotice = "Closing worker…"
-	parent, sessionID := m.ctx, m.current
+	parent, sessionID, service := m.ctx, m.current, m.service
 	return func() tea.Msg {
 		// The close waits for the worker to stop and then for the removal of
 		// its worktree, which has its own budget of ten seconds.
@@ -186,12 +187,15 @@ func (m *model) closeWorker(client workerCloseClient, workerID string, section *
 			closeWorker = client.CloseIdleWorkerResult
 		}
 		result, err := closeWorker(ctx, workerID)
-		return workerClosedMessage{sessionID: sessionID, workerID: workerID, err: err, result: result, section: section}
+		return workerClosedMessage{service: service, sessionID: sessionID, workerID: workerID, err: err, result: result, section: section}
 	}
 }
 
 func (m *model) finishWorkerClose(msg workerClosedMessage) {
 	messages := m.messagesFor(msg.sessionID)
+	if msg.service != (serviceIdentity{}) && msg.service != messages.service {
+		return
+	}
 	delete(messages.closingWorkers, msg.workerID)
 	if msg.err == nil {
 		delete(messages.drafts, msg.workerID)

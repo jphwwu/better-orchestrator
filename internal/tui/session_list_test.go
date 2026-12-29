@@ -407,10 +407,9 @@ func TestConversationReconnectRequiresExplicitSelection(t *testing.T) {
 	}
 	const draftText = "Only for Golf1"
 	for _, worker := range tab.data.Workers {
-		if worker.ID != original.data.Workers[0].ID {
-			m = typeText(m, draftText)
-			find(t, m, draftText)
-		}
+		// Even a service with the same worker ID must not inherit the draft.
+		m = typeText(m, draftText)
+		find(t, m, draftText)
 		old := m.currentService()
 		if err := os.Rename(filepath.Join(root, "tui.sock"), filepath.Join(root, worker.ID+".sock")); err != nil {
 			t.Fatal(err)
@@ -440,6 +439,17 @@ func TestConversationReconnectRequiresExplicitSelection(t *testing.T) {
 		m = deliver(next.(model), refresh())
 		find(t, m, "Task for "+worker.Name)
 		assertAbsent(t, m, "Selection cleared", draftText)
+		// Late completions from the old socket must not clear a new
+		// draft or cancellation with the same worker ID.
+		m = typeText(m, "replacement")
+		m.cancellations[worker.ID] = cancellation{}
+		m = deliver(m, canceledMessage{sessionID: m.current, service: old, workerID: worker.ID})
+		m = deliver(m, workerClosedMessage{sessionID: m.current, service: old, workerID: worker.ID})
+		if _, ok := m.cancellations[worker.ID]; !ok || string(m.drafts[worker.ID].text) != "replacement" {
+			t.Fatal("late action changed the replacement session")
+		}
+		delete(m.cancellations, worker.ID)
+		delete(m.drafts, worker.ID)
 		if probe.details.Load() != 1 || probe.unexpected.Load() != 0 {
 			t.Fatal("reselection should only fetch the selected conversation")
 		}
