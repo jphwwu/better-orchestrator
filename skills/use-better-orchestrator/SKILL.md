@@ -41,6 +41,15 @@ Use `wait REQUEST_ID` (`wait_for_reply`) after starting or submitting work. Pass
 - `cancel WORKER_ID` stops work safely under the worker's role and commit settings. A restart is a side-effecting operation that may hand the worktree to a new worker. If its response is lost, inspect the original request's `restarted_as` before trying anything again.
 - Handle pending questions and approvals in the TUI or with the supported answer tool. Secret questions and approvals stay with the user. If a wait reports a stall, inspect whether it is genuinely stuck and decide to keep waiting, steer, cancel or restart.
 
+## Optional one-week feedback check
+
+Only collect feedback when the user requests it. Use the agreed time window and a private local log outside the repository. In each new task during that window, ask the worker for a brief note about what helped, caused friction or required a workaround in Better Orchestrator. Use the existing reply. Do not start extra workers or spend additional credits to collect feedback.
+
+- For each new receipt in this conversation, append `BO-WEEK request_ID worker pending` with the actual `request_id`. Include private sessions, parallel starts, retries and queued follow-ups. A repeated delivery or a message sent into the same running request keeps the original entry.
+- When handling the result, append a final line for the same ID. Replace `pending` with `noted` followed by a short anonymized observation, `clear` if the worker explicitly reported no friction, or `missing` if it gave no feedback. A successful task alone says nothing about the experience.
+- Record direct observations from the coordinator or user separately, replacing `worker` with `coordinator` or `user`. Before ending the turn, check that each finished request has a final entry. Count each request once per source, using the final entry.
+- Keep prompts, replies, credentials and project details out of the log. Stop at the agreed end time. Do not publish the notes, open issues or change the product as part of this check.
+
 ## Inspect, integrate and close
 
 Use `status` and `changes REQUEST_ID --patch` (`request_status` and `request_changes`) to inspect the outcome and worktree evidence. A reported success alone does not establish that the change meets its acceptance criteria. Inspect the diff, run relevant checks and consider an independent review when the requested task warrants one. Run checks that the worker's sandbox could not execute through an authorized host workflow. Do not retry denied commands with broader access without the applicable permission.
