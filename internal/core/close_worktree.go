@@ -45,10 +45,11 @@ func (s *Service) removeClosedWorktree(caller context.Context, run *workerRun, r
 	review := cleanupReview{run: run, worker: worker, skipIgnored: true, allowMerged: true, authority: removalByClose, deleteBranch: true}
 	if _, err := s.reserveRemoval(ctx, review); err != nil {
 		s.mu.Lock()
-		busy := s.removing[tree.Path] || run.worker.WorktreeRemoved
+		uncertain := s.removing[tree.Path] || run.worker.WorktreeRemoved || s.setAside[worker.ID] ||
+			run.worker.WorktreeHandedTo != "" || run.worker.Worktree != tree || run.worker.OwnerID != worker.OwnerID
 		s.mu.Unlock()
 		reason := strings.TrimPrefix(err.Error(), "worktree is no longer eligible: ")
-		return result.cleanupStopped(ctx, tree, reason, busy)
+		return result.cleanupStopped(ctx, tree, reason, uncertain)
 	}
 	defer s.releaseRemoval(tree.Path)
 
@@ -100,15 +101,33 @@ func (s *Service) removeClosedWorktree(caller context.Context, run *workerRun, r
 const retryClose = " Check the checkout, git worktree list and the branch before retrying close."
 
 func (result CloseResult) cleanupStopped(ctx context.Context, tree *Worktree, reason string, uncertain bool) CloseResult {
-	path, pathErr := os.Lstat(tree.Path)
-	registration, gitErr := os.Lstat(tree.GitDir)
-	uncertain = uncertain || pathErr != nil || gitErr != nil || !path.IsDir() || !registration.IsDir()
+	// Two directories alone prove neither ownership nor the existence of
+	// the branch. Only inspect within the remaining budget, never after Git
+	// may have started removing the checkout.
+	if !uncertain && cleanupContextError(ctx) == nil {
+		path, pathErr := os.Lstat(tree.Path)
+		registration, gitErr := os.Lstat(tree.GitDir)
+		if pathErr != nil || gitErr != nil || !path.IsDir() || !registration.IsDir() {
+			uncertain = true
+		} else if err := verifyWorktree(ctx, tree, result.WorkerID); err != nil {
+			uncertain = true
+			if !strings.Contains(reason, err.Error()) {
+				reason += ". Could not verify the checkout: " + err.Error()
+			}
+		} else if exists, err := worktreeBranchExists(ctx, tree.CommonDir, tree.Branch); err != nil {
+			uncertain = true
+			reason += ". Could not confirm the branch: " + err.Error()
+		} else if !exists {
+			uncertain = true
+			reason += ". The recorded branch is missing"
+		}
+	}
 	if err := cleanupContextError(ctx); err != nil {
-		reason = cleanupInterruption(err) + ". " + reason + "." + retryClose
-	} else if uncertain {
-		reason += "." + retryClose
+		uncertain = true
+		reason = cleanupInterruption(err) + ". " + reason
 	}
 	if uncertain {
+		reason = strings.TrimSuffix(reason, ".") + "." + retryClose
 		result.CleanupUnconfirmed = reason
 		result.Message += fmt.Sprintf(". Cleanup unconfirmed for worktree %s and branch %s: %s", tree.Path, tree.Branch, reason)
 		return result
