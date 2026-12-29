@@ -26,7 +26,9 @@ const (
 func withClaudeSubagents(tabs []sessionTab, sessions []local.ClaudeSubagentSession, now time.Time, lifetime time.Duration) []sessionTab {
 	var shared []local.ClaudeSubagentSession
 	for _, session := range sessions {
-		if index := slices.IndexFunc(tabs, func(tab sessionTab) bool { return tab.info.ID == session.ID }); index >= 0 {
+		if index := slices.IndexFunc(tabs, func(tab sessionTab) bool {
+			return tab.info.ID == session.ID && (tab.info.IDSource == "" || tab.info.IDSource == "claude-session")
+		}); index >= 0 {
 			tabs[index].subagents = session.Subagents
 			continue
 		}
@@ -65,8 +67,15 @@ func withClaudeSubagents(tabs []sessionTab, sessions []local.ClaudeSubagentSessi
 // that several sessions share, such as sessions without a title in one checkout.
 func distinguishConversations(sessions []local.ClaudeSubagentSession) {
 	count := make(map[string]int)
+	prefix := func(session local.ClaudeSubagentSession) string {
+		id := []rune(session.ClaudeID)
+		return string(id[:min(len(id), claudeIDLabelRunes)])
+	}
+	byPrefix := make(map[string][]string)
 	for _, session := range sessions {
 		count[session.Subagents[0].Conversation]++
+		key := prefix(session)
+		byPrefix[key] = append(byPrefix[key], session.ID)
 	}
 
 	for _, session := range sessions {
@@ -74,10 +83,20 @@ func distinguishConversations(sessions []local.ClaudeSubagentSession) {
 			continue
 		}
 
-		id := []rune(session.ClaudeID)
+		short := prefix(session)
+		// A common short ID or a long title can hide the only distinguishing
+		// text. Put a distinct suffix of the derived identity first in that case.
+		ids := byPrefix[short]
 		for index := range session.Subagents {
 			agent := &session.Subagents[index]
-			agent.Conversation = strings.TrimPrefix(agent.Conversation+" · "+string(id[:min(len(id), claudeIDLabelRunes)]), " · ")
+			name := strings.TrimPrefix(agent.Conversation+" · "+short, " · ")
+			if len(ids) > 1 || lipgloss.Width(name) > 22 {
+				if len(ids) > 1 {
+					short = distinctEnds(ids)[slices.Index(ids, session.ID)]
+				}
+				name = short + " · " + agent.Conversation
+			}
+			agent.Conversation = name
 		}
 	}
 }
@@ -115,8 +134,8 @@ func (m model) startsConversation(items []workerListItem, index int) bool {
 		return true
 	}
 
-	agents := m.claudeSubagents()
-	return agents[items[index].index].ConversationID != agents[items[index-1].index].ConversationID
+	a, b := items[index].selection, items[index-1].selection
+	return a.sessionID != b.sessionID || a.conversationID != b.conversationID
 }
 
 func (m model) claudeSubagents() []local.ClaudeSubagent {
@@ -129,13 +148,16 @@ func (m model) claudeSubagents() []local.ClaudeSubagent {
 }
 
 func (m model) selectedClaudeSubagent() (local.ClaudeSubagent, bool) {
+	if m.selectionLost || m.focusedSection != nil {
+		return local.ClaudeSubagent{}, false
+	}
 	agents := m.claudeSubagents()
 	if m.selectedNative == "" && len(m.data.Workers) == 0 && len(agents) > 0 {
 		return agents[0], true
 	}
 
 	for _, agent := range agents {
-		if agent.ID == m.selectedNative {
+		if agent.ID == m.selectedNative && agent.ConversationID == m.nativeConversation {
 			return agent, true
 		}
 	}
@@ -144,7 +166,7 @@ func (m model) selectedClaudeSubagent() (local.ClaudeSubagent, bool) {
 }
 
 func (m model) hasSelectedWorker() bool {
-	return m.selected >= 0 && m.selected < len(m.data.Workers) && m.selectedNative == "" && m.focusedSection == nil
+	return !m.selectionLost && m.selected >= 0 && m.selected < len(m.data.Workers) && m.selectedNative == "" && m.focusedSection == nil
 }
 
 func (s *theme) claudeSubagentEntry(agent local.ClaudeSubagent, name string, width, rows int, selected bool) []string {

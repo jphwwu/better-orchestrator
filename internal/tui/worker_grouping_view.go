@@ -25,7 +25,7 @@ func (m model) sectionHeading(section workerSection, width int) string {
 	labelStyle := s.bold.Background(background)
 	counts := section.countLabels(s, false)
 	const preferredLabelWidth = 14
-	if lipgloss.Width(fold+counts)+1+min(lipgloss.Width(section.label), preferredLabelWidth) > width {
+	if section.source != "" || section.number != "" || lipgloss.Width(fold+counts)+1+min(lipgloss.Width(section.label), preferredLabelWidth) > width {
 		counts = section.countLabels(s, true)
 	}
 
@@ -43,7 +43,7 @@ func (m model) sectionHeading(section workerSection, width int) string {
 	}
 	label := ansi.Truncate(text, labelWidth, "…")
 	if section.key.mode == local.GroupByConversation {
-		label = conversationLabel(section.key.value, section.label, labelWidth)
+		label = section.conversationHeading(labelWidth)
 	}
 	gap := strings.Repeat(" ", max(0, width-lipgloss.Width(fold+label+counts)))
 

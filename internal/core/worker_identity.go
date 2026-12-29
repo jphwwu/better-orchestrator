@@ -21,8 +21,9 @@ type WorkerIdentity struct {
 
 // WorkerOwner identifies the conversation that receives the worker's deliveries.
 type WorkerOwner struct {
-	OwnerID    string `json:"owner_id,omitempty"`
-	OwnerLabel string `json:"owner_label,omitempty"`
+	OwnerID     string `json:"owner_id,omitempty"`
+	OwnerSource string `json:"owner_source,omitempty"`
+	OwnerLabel  string `json:"owner_label,omitempty"`
 	// OwnerLabelSet marks a label that was chosen explicitly. A label that
 	// only names the caller's directory never replaces such a label.
 	OwnerLabelSet bool `json:"owner_label_set,omitempty"`

@@ -15,7 +15,8 @@ func (m model) workerList(width int, g geometry) []string {
 	s := m.theme()
 	agents := m.claudeSubagents()
 
-	if len(m.data.Workers) == 0 && len(agents) == 0 {
+	entries := m.workerListEntries(g)
+	if len(entries) == 0 {
 		tab, _ := m.currentTab()
 		lines := m.emptyListLines(width)
 		if !tab.info.Shared && m.closedWorkers == 0 {
@@ -25,7 +26,18 @@ func (m model) workerList(width int, g geometry) []string {
 	}
 
 	var lines, labels []string
-	for _, entry := range m.workerListEntries(g) {
+	list := m
+	for _, entry := range entries {
+		if entry.selection.sessionID != list.current {
+			for _, tab := range m.sessions {
+				if tab.info.ID == entry.selection.sessionID {
+					list = m.listModel(tab)
+					agents, labels = tab.subagents, nil
+					break
+				}
+			}
+		}
+
 		switch entry.selection.kind {
 		case sectionRow:
 			lines = append(lines, m.sectionHeading(*entry.section, width))
@@ -48,12 +60,12 @@ func (m model) workerList(width int, g geometry) []string {
 			continue
 		}
 
-		worker := m.data.Workers[entry.index]
-		if cause := m.failureCause(worker); cause != "" {
+		worker := list.data.Workers[entry.index]
+		if cause := list.failureCause(worker); cause != "" {
 			worker.LatestActivity = "✕ " + cause
 		}
-		counts := countAttention(m.workerAttention(m.current, m.data, worker))
-		info := m.cardInfo(worker)
+		counts := countAttention(list.workerAttention(list.current, list.data, worker))
+		info := list.cardInfo(worker)
 		marker := ""
 		if counts[replyAttention] > 0 && !info.completedAfterFailure {
 			marker += "•"
@@ -73,7 +85,7 @@ func (m model) workerList(width int, g geometry) []string {
 		}
 		switch {
 		case m.showsSectionHeaders():
-			lines = append(lines, m.groupedWorkerEntry(worker, info, width, entry.selected, marker)...)
+			lines = append(lines, list.groupedWorkerEntry(worker, info, width, entry.selected, marker)...)
 		case entry.rows == workerCardRows:
 			lines = append(lines, s.workerCard(worker, info, width, entry.selected, marker)...)
 		default:

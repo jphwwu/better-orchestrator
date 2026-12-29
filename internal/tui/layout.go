@@ -49,6 +49,9 @@ func (m model) geometry() geometry {
 	if g.narrow {
 		contentRows := m.compactWorkerRows()
 		limit := max(4, body.h/3)
+		if m.combinedConversations() {
+			contentRows = limit
+		}
 		if m.showsSectionHeaders() {
 			limit = max(limit, min(2+1+workerEntryRows, body.h-3))
 		}

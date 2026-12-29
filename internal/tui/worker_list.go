@@ -16,12 +16,14 @@ const (
 )
 
 type workerListSelection struct {
-	kind    workerListKind
-	id      string
-	section workerSectionKey
+	kind                      workerListKind
+	sessionID, conversationID string
+	id                        string
+	section                   workerSectionKey
 }
 
 type workerListItem struct {
+	service   serviceIdentity
 	selection workerListSelection
 	index     int
 	section   *workerSection
@@ -55,8 +57,11 @@ func (m model) compactWorkerRows() int {
 }
 
 // workerListItems are the rows of the main screen's list in screen order:
-// the section headers with their workers, then the Claude subagents.
+// each section with its workers and matching Claude subagents.
 func (m model) workerListItems() []workerListItem {
+	if m.workerGrouping() == local.GroupByConversation {
+		return m.conversationItems()
+	}
 	return m.listItems(m.workerSections(), nil, nil)
 }
 
@@ -67,10 +72,12 @@ func (m model) workerListItems() []workerListItem {
 // tab's subagents.
 func (m model) listItems(sections []workerSection, keepWorker func(index int) bool, keepAgent func(local.ClaudeSubagent) bool) []workerListItem {
 	agents := m.claudeSubagents()
+	tab, _ := m.currentTab()
+	service := tab.identity()
 	items := make([]workerListItem, 0, len(m.data.Workers)+len(sections)+len(agents))
 	appendWorker := func(index int) {
-		items = append(items, workerListItem{index: index,
-			selection: workerListSelection{kind: workerRow, id: m.data.Workers[index].ID}})
+		items = append(items, workerListItem{service: service, index: index,
+			selection: workerListSelection{sessionID: m.current, kind: workerRow, id: m.data.Workers[index].ID}})
 	}
 
 	if !m.showsSectionHeaders() {
@@ -94,10 +101,28 @@ func (m model) listItems(sections []workerSection, keepWorker func(index int) bo
 		sections = nil
 	}
 
+	linked := make(map[workerSectionKey][]int)
+	for index, agent := range agents {
+		if key, ok := m.linkedConversation(agent); ok {
+			linked[key] = append(linked[key], index)
+		}
+	}
+	appendAgent := func(index int) {
+		agent := agents[index]
+		items = append(items, workerListItem{service: service, index: index,
+			selection: workerListSelection{sessionID: m.current, kind: subagentRow, id: agent.ID, conversationID: agent.ConversationID}})
+	}
 	for i := range sections {
 		section := &sections[i]
-		items = append(items, workerListItem{section: section,
-			selection: workerListSelection{kind: sectionRow, section: section.key}})
+		indices := linked[section.key]
+		if len(indices) > 0 {
+			if section.source == "" || section.source == "Shared" {
+				section.source = "Claude"
+			}
+			delete(linked, section.key)
+		}
+		items = append(items, workerListItem{service: service, section: section,
+			selection: workerListSelection{sessionID: m.current, kind: sectionRow, section: section.key}})
 		if m.foldedSections[section.key] {
 			continue
 		}
@@ -105,12 +130,17 @@ func (m model) listItems(sections []workerSection, keepWorker func(index int) bo
 		for _, worker := range section.workers {
 			appendWorker(worker.index)
 		}
+		for _, index := range indices {
+			appendAgent(index)
+		}
 	}
 
 	for index, agent := range agents {
+		if key, ok := m.linkedConversation(agent); ok && len(linked[key]) == 0 {
+			continue
+		}
 		if keepAgent == nil || keepAgent(agent) {
-			items = append(items, workerListItem{index: index,
-				selection: workerListSelection{kind: subagentRow, id: agent.ID}})
+			appendAgent(index)
 		}
 	}
 
@@ -119,13 +149,13 @@ func (m model) listItems(sections []workerSection, keepWorker func(index int) bo
 
 func (m model) currentListSelection() workerListSelection {
 	if m.focusedSection != nil {
-		return workerListSelection{kind: sectionRow, section: *m.focusedSection}
+		return workerListSelection{sessionID: m.current, kind: sectionRow, section: *m.focusedSection}
 	}
 	if m.hasSelectedWorker() {
-		return workerListSelection{kind: workerRow, id: m.data.Workers[m.selected].ID}
+		return workerListSelection{sessionID: m.current, kind: workerRow, id: m.data.Workers[m.selected].ID}
 	}
 	if agent, selected := m.selectedClaudeSubagent(); selected {
-		return workerListSelection{kind: subagentRow, id: agent.ID}
+		return workerListSelection{sessionID: m.current, kind: subagentRow, id: agent.ID, conversationID: agent.ConversationID}
 	}
 
 	return workerListSelection{}
@@ -157,6 +187,9 @@ func (m *model) moveSelection(items []workerListItem, step int) {
 	index := min(max(0, selected+step), len(items)-1)
 	item := items[index]
 	if item.selection.kind == sectionRow {
+		if !m.activateListItem(item) {
+			return
+		}
 		m.focusSection(item.section.key)
 		return
 	}
@@ -165,22 +198,40 @@ func (m *model) moveSelection(items []workerListItem, step int) {
 }
 
 func (m *model) selectListItem(item workerListItem) {
+	if !m.activateListItem(item) {
+		return
+	}
 	switch item.selection.kind {
 	case sectionRow:
 		m.toggleWorkerSection(item.section.key)
 	case workerRow:
-		m.selectWorker(item.index)
+		for i, worker := range m.data.Workers {
+			if worker.ID == item.selection.id {
+				m.selectWorker(i)
+				return
+			}
+		}
 	case subagentRow:
-		m.selectClaudeSubagent(item.selection.id)
+		m.selectNativeRow(item.selection)
 	}
 }
 
 func (m *model) selectClaudeSubagent(id string) {
-	if id == m.selectedNative {
+	for _, agent := range m.claudeSubagents() {
+		if agent.ID == id {
+			m.selectNativeRow(workerListSelection{kind: subagentRow, sessionID: m.current, id: id, conversationID: agent.ConversationID})
+			return
+		}
+	}
+}
+
+func (m *model) selectNativeRow(row workerListSelection) {
+	if !m.selectionLost && row.id == m.selectedNative && row.conversationID == m.nativeConversation {
 		return
 	}
 
-	m.selectedNative = id
+	m.selectionLost = false
+	m.selectedNative, m.nativeConversation = row.id, row.conversationID
 	m.focusedSection = nil
 	m.focusedResult, m.offset = "", 0
 	m.changes, m.detail = nil, nil
@@ -279,7 +330,7 @@ func (m model) screenNeighbours() []string {
 
 	var order []int
 	for _, item := range items {
-		if item.selection.kind == workerRow {
+		if item.selection.kind == workerRow && item.selection.sessionID == m.current {
 			order = append(order, item.index)
 		}
 	}

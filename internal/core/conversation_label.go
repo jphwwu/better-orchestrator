@@ -18,6 +18,17 @@ func (s *Service) adoptOwnerLocked(owner WorkerOwner, label string) (WorkerOwner
 	}
 
 	newest, found := s.explicitOwnerLocked(owner.OwnerID)
+	// Renames and older callers may supply no source. Keep the known
+	// source independently of the conversation's editable display label.
+	if owner.OwnerSource == "" {
+		for _, run := range s.workers {
+			if run.worker.OwnerID == owner.OwnerID && run.worker.OwnerSource != "" {
+				owner.OwnerSource = run.worker.OwnerSource
+				break
+			}
+		}
+	}
+	newest.OwnerSource = owner.OwnerSource
 	owner.OwnerLabelSet, owner.OwnerLabelRev = false, 0
 	if label != "" {
 		cleaned := ownerLabel(label)

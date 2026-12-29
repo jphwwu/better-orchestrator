@@ -12,11 +12,11 @@ const directPreviewLabel = "Direct CLI preview"
 const emptyScopeHint = "No session has a worker of this repository. Press F12 to show all repositories."
 
 func (m model) setupShown() bool {
-	if !m.discovered || m.discoverErr != nil {
+	if !m.discovered || m.discoverErr != nil || m.combinedConversations() {
 		return false
 	}
 	if m.current == "" {
-		return !m.discoverIncomplete && len(m.allTabs) == 0
+		return m.requested == "" && !m.discoverIncomplete && len(m.allTabs) == 0
 	}
 	tab, ok := m.currentTab()
 	return ok && m.sessionEmpty && !m.scopeActive() && len(m.data.Workers) == 0 &&

@@ -35,6 +35,14 @@ type attentionItem struct {
 	arrived   time.Time
 }
 
+type attentionVisit struct {
+	sessionID, id string
+}
+
+func (item attentionItem) visit() attentionVisit {
+	return attentionVisit{item.sessionID, item.id}
+}
+
 func (i attentionItem) priority() int {
 	if i.kind == approvalAttention || i.kind == questionAttention {
 		return 0
@@ -66,7 +74,11 @@ func (m model) sessionAttention(tab sessionTab) []attentionItem {
 }
 
 func (m model) workerAttention(sessionID string, data core.Snapshot, worker core.Worker) []attentionItem {
-	return attentionItems(sessionID, data, worker, m.readResults)
+	read := m.readResults
+	if sessionID != m.current {
+		read = m.tabSelections[sessionID].read
+	}
+	return attentionItems(sessionID, data, worker, read)
 }
 
 // attentionItems is what a worker needs the user for: its pending approvals
@@ -144,7 +156,7 @@ func (m *model) jumpToAttention() tea.Cmd {
 	// Retain visits only while the item stays open. Once everything open
 	// has had a turn, start again with the oldest blocking item.
 	notVisited := slices.IndexFunc(items, func(item attentionItem) bool {
-		return !m.attentionVisited[item.id]
+		return !m.attentionVisited[item.visit()]
 	})
 	if notVisited < 0 {
 		m.attentionVisited = nil
@@ -152,13 +164,13 @@ func (m *model) jumpToAttention() tea.Cmd {
 	}
 
 	next := items[notVisited]
-	visited := make(map[string]bool)
+	visited := make(map[attentionVisit]bool)
 	for _, item := range items {
-		if m.attentionVisited[item.id] {
-			visited[item.id] = true
+		if m.attentionVisited[item.visit()] {
+			visited[item.visit()] = true
 		}
 	}
-	visited[next.id] = true
+	visited[next.visit()] = true
 	m.attentionVisited = visited
 
 	m.preserveQuestionDraft()
@@ -215,6 +227,7 @@ func (m *model) reconcileAttentionNotice() {
 }
 
 type resultReadMessage struct {
+	service   serviceIdentity
 	requestID string
 	err       error
 }
@@ -231,6 +244,7 @@ func (m *model) openResult(requestID string) tea.Cmd {
 	}
 
 	client, baseCtx := m.client, m.ctx
+	service := m.currentService()
 	if client == nil {
 		m.rememberReadResult(requestID)
 		return nil
@@ -243,7 +257,7 @@ func (m *model) openResult(requestID string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
 		defer cancel()
-		return resultReadMessage{requestID: requestID, err: client.MarkResultRead(ctx, requestID)}
+		return resultReadMessage{service: service, requestID: requestID, err: client.MarkResultRead(ctx, requestID)}
 	}
 }
 

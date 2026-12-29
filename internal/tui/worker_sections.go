@@ -20,8 +20,10 @@ type workerSectionKey struct {
 }
 
 type workerSection struct {
-	key   workerSectionKey
-	label string
+	key            workerSectionKey
+	label          string
+	source, number string
+	cached         bool
 	// detail follows the label in the heading: a run's cost sum.
 	detail  string
 	workers []sectionWorker
@@ -106,6 +108,14 @@ func boxTitleRoom(width int) int { return width - 6 }
 
 // workersTitle is the title of the worker pane within room cells.
 func (m model) workersTitle(room int) string {
+	if m.requested != "" {
+		return "Workers · Tab only · " + oneLine(m.current)
+	}
+	if tab, ok := m.currentTab(); ok && !tab.info.Shared && !m.combinedConversations() && m.workerGrouping() == local.GroupByConversation {
+		if source := sourceLabel(tab.info.IDSource); source != "" {
+			return "Workers · " + source + " · " + oneLine(tab.info.Label)
+		}
+	}
 	title := "Workers"
 	if !m.flatWorkerList() {
 		title += " · by " + string(m.workerGrouping())
@@ -145,9 +155,12 @@ func (m model) groupsWorkers() bool {
 }
 
 // showsSectionHeaders reports whether the list shows a header per section. A
-// private session belongs to one conversation, so its conversation view has no
-// headers: the workers are listed like the flat view, in section order.
+// single private session needs no conversation header until other services
+// share the list.
 func (m model) showsSectionHeaders() bool {
+	if m.combinedConversations() {
+		return true
+	}
 	if !m.groupsWorkers() {
 		return false
 	}
@@ -217,7 +230,7 @@ func (m model) workerSections() []workerSection {
 		section := &sections[i]
 		switch mode {
 		case local.GroupByConversation:
-			section.label = m.conversationLabel(*section)
+			m.nameConversation(section)
 		case local.GroupByRun:
 			switch report, ok := m.data.RunCostReports[section.key.value]; {
 			case section.key.legacyRun && legacyLabels[section.label] > 1:
@@ -317,7 +330,9 @@ func (m model) workerSectionKey(mode local.WorkerGrouping, worker core.Worker, s
 	case local.GroupByState:
 		key.value = stateLabels[state]
 	default:
-		key.value = worker.OwnerID
+		if tab, ok := m.currentTab(); !ok || tab.info.Shared || !m.combinedConversations() {
+			key.value = worker.OwnerID
+		}
 	}
 	return key
 }
@@ -374,6 +389,7 @@ func (m model) sectionKey(index int) workerSectionKey {
 }
 
 func (m *model) focusSection(key workerSectionKey) {
+	m.selectionLost = false
 	m.focusedSection = &key
 	m.selectedNative = ""
 	m.focusedResult, m.offset = "", 0
@@ -429,6 +445,11 @@ func (m *model) toggleWorkerSection(key workerSectionKey) {
 				m.foldedSections = make(map[workerSectionKey]bool)
 			}
 			m.foldedSections[key] = true
+			if agent, selected := m.selectedClaudeSubagent(); selected {
+				if linked, ok := m.linkedConversation(agent); ok && linked == key {
+					m.focusSection(key)
+				}
+			}
 			if m.hasSelectedWorker() && m.sectionKey(m.selected) == key {
 				m.focusSection(key)
 			}
@@ -451,6 +472,11 @@ func (m *model) reconcileWorkerSections() {
 		}
 
 		m.focusedSection = nil
+	}
+	if agent, selected := m.selectedClaudeSubagent(); selected {
+		if key, linked := m.linkedConversation(agent); linked {
+			delete(m.foldedSections, key)
+		}
 	}
 	if m.hasSelectedWorker() {
 		key := m.sectionKey(m.selected)

@@ -274,6 +274,7 @@ func (m model) archiveWarning() []string {
 func (m model) archivedHistoryModel() model {
 	entry := m.archive.workers[m.archive.selected]
 	m.data = core.Snapshot{Workers: []core.Worker{entry.Worker}, Requests: entry.Requests, Thinking: entry.Thinking}
+	m.selectionLost = false
 	m.selected, m.selectedNative = 0, ""
 	m.focusedSection = nil
 	return m
