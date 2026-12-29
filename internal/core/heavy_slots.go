@@ -40,6 +40,7 @@ type heavyUse struct {
 // command waits for a slot: the wait stays visible, and the activity shows
 // once it ends.
 func (s *Service) showActivityLocked(run *workerRun, activity string) {
+	s.noteActivityLocked(run, activity)
 	if run.heavy.waiting > 0 {
 		run.heavy.resume = activity
 		return

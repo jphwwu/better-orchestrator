@@ -132,6 +132,9 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 			name = suffix
 		}
 	}
+	if worker.ListActivity != nil {
+		return m.activityWorkerEntry(worker, info, name, width, base, nameStyle, prefix, attention)
+	}
 
 	info, resultDetail := info.compactResult()
 	stateStyle := base.Foreground(info.color(s))

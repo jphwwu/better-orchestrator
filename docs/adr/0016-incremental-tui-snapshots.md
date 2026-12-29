@@ -14,6 +14,8 @@ The bare snapshot route and its run filter still serve the original JSON for old
 
 An incremental response with `no_live_workers: true` explicitly confirms that the unfiltered worker list is empty. The TUI uses this field from a successful refresh of its selected session for the first-run guide. An unchanged response preserves the confirmation from the last successful refresh. Clients still read older snapshots without this field for ordinary navigation.
 
+Worker upserts can include `list_activity`, an optional projection of the active or next request and its activity evidence. It carries a restricted task label, occurrence times when available and whether the service knows a coordinator. Changing the selected conversation or refreshing a view leaves those times intact. An older client can ignore the field, and a response from an older service has no such projection.
+
 ## Measurement
 
 `BenchmarkTUISnapshotRefresh` creates 11 workers with 44 completed requests and about 114 MB of reply and tool output. It exercises the real HTTP handler and client in memory. The busy fixture also runs a held turn for each worker through a scripted Codex App Server. Once the turns are ready, they stream no replies or tool output during the measurement. Run the benchmark and inspect the two profile labels to compare both refresh paths on the same histories.
