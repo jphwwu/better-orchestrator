@@ -30,10 +30,26 @@ type ToolGroup struct {
 	Outcome       Outcome `json:"outcome,omitempty"`
 	OutcomeReason string  `json:"outcome_reason,omitempty"`
 
+	// TestDiagnostic is supplied in the live TUI projection so a folded
+	// step can show uncertain test evidence without its raw output.
+	TestDiagnostic *StepFailure `json:"test_diagnostic,omitempty"`
+
 	Background     bool            `json:"background,omitempty"`
 	TestedRevision RequestRevision `json:"tested_revision,omitzero"`
 
 	activity string
+}
+
+func (g ToolGroup) shellCommand() string {
+	if g.FullCommand != "" {
+		return shellCommand(g.Kind, g.FullCommand)
+	}
+	return shellCommand(g.Kind, g.Call)
+}
+
+func (g ToolGroup) shellFailed() bool {
+	return g.Outcome == OutcomeFailed || g.Kind == "bash" &&
+		(g.Status == failed || g.Status == completed && g.ExitCode != nil && *g.ExitCode != 0)
 }
 
 func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update runtime.ToolUpdate, tested RequestRevision) {

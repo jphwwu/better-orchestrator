@@ -62,9 +62,17 @@ func identifyTestCommand(command string) testCommand {
 }
 
 func testProgramWords(fields []string) []string {
+	return envCommandWords(skipTestAssignments(fields))
+}
+
+func envCommandWords(fields []string) []string {
 	if len(fields) > 0 && filepath.Base(fields[0]) == "env" {
-		fields = fields[1:]
+		return skipTestAssignments(fields[1:])
 	}
+	return fields
+}
+
+func skipTestAssignments(fields []string) []string {
 	for len(fields) > 0 && testEnvironmentAssignment.MatchString(fields[0]) {
 		fields = fields[1:]
 	}

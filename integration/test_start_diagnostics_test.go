@@ -123,8 +123,8 @@ func TestCodexQueuedTestStartDiagnosticsAcrossSurfaces(t *testing.T) {
 	terminal.typeKeys(t, "\x0e\x0f") // Focus and expand the shell step.
 	terminal.expect(h.context, t, evidence.Reason)
 	terminal.expect(h.context, t, evidence.NextCheck)
-	if strings.Contains(terminal.contents(), queueStateFixture) {
-		t.Fatal("terminal exposed the queue directory")
+	if contents := terminal.contents(); strings.Contains(contents, queueStateFixture) || strings.Contains(contents, "cp ") {
+		t.Fatal("terminal exposed the queue directory or the edit command")
 	}
 
 	bundle := mcpJSON[core.RunBundle](h, session, "wait_for_run", map[string]any{"run_label": run, "debounce_seconds": 0})
@@ -156,17 +156,18 @@ func queuedTestStartFixture(task, cwd string, emit func(string, map[string]any) 
 	if task == blockedTestStartTask {
 		source := "formatted-" + strings.Repeat("x", 170) + ".go"
 		action = "cp " + source + " candidate.go"
-		command = action + " && ./local-test-queue run isolated 30s -- " + call
+		command = action + " && ./local-test-queue run isolated 30s --light -- env A=B " + call + " 2>&1"
 		for name, content := range map[string]string{
 			"go": `#!/bin/sh
 [ "$1" = test ] && [ "$2" = ./synthetic-suite ] || exit 99
 printf 'started\n' > fixture-test-started
 if grep -qx 'package expected' candidate.go; then exit 0; fi
 printf '%s\n' '` + fixtureTestFailure + `'
+printf '%s\n' 'Operation not permitted'
 exit 1
 `,
 			"local-test-queue": `#!/bin/sh
-[ "$1" = run ] && [ "$5" = ./go ] || exit 99
+[ "$1" = run ] && [ "$4" = --light ] && [ "$5" = -- ] && [ "$6" = env ] && [ "$7" = A=B ] && [ "$8" = ./go ] || exit 99
 printf '%s\n' "local-test-queue: the queue's folder ` + queueStateFixture + ` cannot be written here (a sandbox, for example of a Codex worker); start the step outside it" >&2
 exit 125
 `,

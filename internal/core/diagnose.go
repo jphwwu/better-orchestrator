@@ -117,14 +117,15 @@ func diagnosisTimeline(status RequestStatus) []DiagnosisEvent {
 	add(request.StartedAt, "request", "request "+itoa(request.Sequence)+" from the "+string(request.Sender)+" started")
 	hasTestStartDiagnostic := false
 	for _, group := range request.ToolGroups {
-		if diagnostic, _ := request.StepDiagnostic(group); diagnostic.TestStart != "" {
-			hasTestStartDiagnostic = true
+		diagnostic, _ := request.StepDiagnostic(group)
+		if diagnostic.HidesInvocation() {
 			group.Call = diagnostic.Command
-			add(group.StartedAt, "step", stepText(group))
-			add(group.StartedAt, "test_start", diagnostic.Reason+" "+diagnostic.NextCheck)
-			continue
 		}
 		add(group.StartedAt, "step", stepText(group))
+		if diagnostic.TestStart != "" {
+			hasTestStartDiagnostic = true
+			add(group.StartedAt, "test_start", diagnostic.Reason+" "+diagnostic.NextCheck)
+		}
 	}
 	if hasTestStartDiagnostic && request.Check != nil {
 		add(request.FinishedAt, "writer_check", "Writer check "+request.Check.Status)

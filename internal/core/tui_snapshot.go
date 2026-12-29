@@ -222,7 +222,13 @@ func (s *Service) observeTUIDetails(state *tuiSnapshotState, delta *TUISnapshotD
 		raw := s.requests[id].request
 		request, thinking := s.snapshotRequestLocked(id)
 		for i := range request.ToolGroups {
-			request.ToolGroups[i].Output = ""
+			group := &request.ToolGroups[i]
+			if group.Kind == "exec" || group.Kind == "bash" {
+				if diagnostic, _ := request.StepDiagnostic(*group); diagnostic.HidesInvocation() {
+					group.TestDiagnostic = &diagnostic
+				}
+			}
+			group.Output = ""
 		}
 		request.Reply, request.ResultRead = "", false
 		detail := TUIDetails{Request: request, Thinking: thinking}

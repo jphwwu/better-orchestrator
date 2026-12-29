@@ -35,58 +35,135 @@ func queueWriteReporter(line string) string {
 
 var queueTimeLimit = regexp.MustCompile(`^[0-9]+[smh]$`)
 
-func queuedTest(words []string) string {
+func queuePayload(words []string) []string {
 	if len(words) < 6 || words[1] != "run" || !queueTimeLimit.MatchString(words[3]) {
-		return ""
+		return nil
 	}
 	payload := words[4:]
 	if payload[0] == "--light" {
 		payload = payload[1:]
 	}
 	if payload[0] != "--" {
-		return ""
+		return nil
 	}
-	return testCheckName(payload[1:])
+	return payload[1:]
 }
 
-// testStartDiagnosis uses the full invocation and a final result from the
-// same exec step. Exit 125 also covers failures after launch, and a generic
-// sandbox report does not say which part of the command ran.
-func testStartDiagnosis(group ToolGroup, evidence SandboxEvidence) (check string, start TestStart) {
-	if group.Kind != "exec" || group.Background || group.Outcome.NotRun() {
-		return "", ""
+// onlyReportLine accepts one diagnostic with optional stream labels.
+func onlyReportLine(output string) string {
+	var report string
+	for line := range strings.SplitSeq(output, "\n") {
+		switch line = strings.TrimSpace(line); line {
+		case "", "[stdout]", "[stderr]":
+			continue
+		}
+		if report != "" {
+			return ""
+		}
+		report = line
+	}
+	return report
+}
+
+func genericTestDenial(report string) bool {
+	if strings.HasPrefix(strings.ToLower(report), "seatbelt denied:") {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSuffix(report, ".")) {
+	case "command denied by sandbox", "operation not permitted", "permission denied", "read-only file system":
+		return true
+	}
+	return false
+}
+
+// A test-case report establishes more than a generic permission message in
+// the same output. A package summary alone can describe a build failure.
+var failedTestCase = regexp.MustCompile(`^(?:---[ \t]+FAIL: |FAIL: (?:Test|test)[[:word:]]|FAILED[ \t]+\S+::|Test Case '.+' failed[ .(])`)
+
+func failedTestCaseReport(output string) string {
+	for line := range strings.SplitSeq(output, "\n") {
+		if line = strings.TrimSpace(line); failedTestCase.MatchString(line) {
+			return line
+		}
+	}
+	return ""
+}
+
+// describeTestStart uses the full shell invocation and the result of that
+// same step. An ambiguous shell expression or output cannot prove a launch.
+func describeTestStart(group ToolGroup, failure *StepFailure) {
+	if group.Background || group.Outcome.NotRun() {
+		return
 	}
 	noResult := group.ExitCode != nil && *group.ExitCode == 125
-	if group.ExitCode != nil && !noResult && evidence != SandboxReported && evidence != SandboxSuspected && evidence != SandboxUnknown {
-		return "", ""
+	evidence := failure.SandboxEvidence
+	if group.ExitCode != nil && !noResult && evidence == SandboxNone {
+		return
 	}
-	command := group.FullCommand
-	if command == "" {
-		command = group.Call
-	}
+	command := group.shellCommand()
 	commands := sandbox.LiteralCommandSequence(command)
 	if len(commands) == 0 {
-		return "", ""
+		if noResult && identifyTestCommand(command).identified {
+			failure.TestStart, failure.TestCheck = TestStartUnknown, "test invocation"
+		}
+		return
 	}
 	tail := testProgramWords(commands[len(commands)-1])
-	check = queuedTest(tail)
-	if check == "" {
-		if check = testCheckName(tail); check != "" && (noResult || evidence != SandboxSuspected) {
-			return check, TestStartUnknown
-		}
-		return "", ""
-	}
-	if noResult && group.Outcome == OutcomeFailed {
+	report := onlyReportLine(group.Output)
+	if check := testCheckName(envCommandWords(queuePayload(tail))); check != "" {
+		failure.TestStart, failure.TestCheck = TestStartUnknown, check
 		launcher := filepath.Base(tail[0])
-		repeated := slices.ContainsFunc(commands[:len(commands)-1], func(words []string) bool {
-			words = testProgramWords(words)
-			return len(words) > 0 && filepath.Base(words[0]) == launcher
-		})
-		output := strings.TrimSpace(group.Output)
-		lastLine := output[strings.LastIndexByte(output, '\n')+1:]
-		if !repeated && queueWriteReporter(lastLine) == launcher {
-			return check, TestStartBlocked
+		if noResult && group.shellFailed() && queueWriteReporter(report) == launcher &&
+			quietQueuePrefix(commands[:len(commands)-1], launcher) {
+			failure.TestStart = TestStartBlocked
+		}
+		return
+	}
+	check := testCheckName(tail)
+	if check == "" {
+		return
+	}
+	if group.shellFailed() && len(commands) == 1 {
+		if result := failedTestCaseReport(group.Output); result != "" {
+			if evidence != SandboxReported || genericTestDenial(failure.Reason) {
+				failure.SandboxEvidence, failure.LikelySandbox = SandboxNone, false
+				failure.NextCheck = SandboxNone.nextCheck()
+			}
+			failure.Reason = failureLine(result)
+			if noResult {
+				failure.TestCheck = check
+				failure.Reason = "A test case reported a failure."
+			}
+			return
 		}
 	}
-	return check, TestStartUnknown
+	if noResult || group.ExitCode == nil || evidence == SandboxUnknown || evidence == SandboxReported || genericTestDenial(report) {
+		failure.TestStart, failure.TestCheck = TestStartUnknown, check
+	}
+}
+
+// A preceding command that can print arbitrary output prevents attributing
+// the sole report to the last command. Recognize the quiet file edits a
+// writer commonly puts before the queue invocation.
+func quietQueuePrefix(commands [][]string, launcher string) bool {
+	for _, words := range commands {
+		if len(words) < 3 || filepath.Base(words[0]) == launcher {
+			return false
+		}
+		switch filepath.Base(words[0]) {
+		case "cp":
+			words = words[1:]
+		case "gofmt":
+			if words[1] != "-w" {
+				return false
+			}
+			words = words[2:]
+		default:
+			return false
+		}
+		if slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "-") }) {
+			return false
+		}
+	}
+	return true
 }
