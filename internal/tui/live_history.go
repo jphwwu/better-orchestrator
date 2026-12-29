@@ -18,6 +18,7 @@ type liveHistoryKey struct {
 	focusedResult string
 	checkDiffers  bool
 	focus         toolGroupKey
+	timeline      historySectionKey
 }
 
 type liveHistoryCache struct {
@@ -42,7 +43,7 @@ func (m model) historyLines(width int) historyView {
 	key := liveHistoryKey{
 		snapshot: m.liveView, session: m.current, worker: worker, width: width, theme: themeIndex(m.theme().id),
 		raw: m.rawConversations[worker], focus: m.focusedGroups[worker], checkDiffers: m.conversationCheckDiffers(selected),
-		compact: m.compactConversation(), focusedResult: m.focusedResult,
+		compact: m.compactConversation(), focusedResult: m.focusedResult, timeline: m.readingTimeline(worker),
 	}
 	key.height = m.historyHeight()
 	if cache.key == key && stdmaps.Equal(cache.expanded, m.expandedGroups) &&
