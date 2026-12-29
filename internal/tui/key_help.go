@@ -102,6 +102,10 @@ func helpGroups() []helpGroup {
 			bound("The same, from the keyboard of a laptop", "alt+up", "alt+down"),
 			bound("Expand or collapse the selected history entry", "ctrl+o"),
 			bound("The same", "alt+enter"),
+			bound("Expand or collapse the prompt", "alt+1"),
+			bound("Expand or collapse the request history", "alt+2"),
+			bound("Expand or collapse the provider reasoning summary", "alt+3"),
+			bound("Expand or collapse the reply", "alt+4"),
 		}},
 		{"Sessions and the app", []helpEntry{
 			bound("Inbox: what needs you first, workers as a table", "ctrl+l"),

@@ -116,6 +116,7 @@ func TestControlKeysPageThroughConversation(t *testing.T) {
 	request := m.data.Requests["r2"]
 	request.Reply = strings.Repeat("Earlier reply text\n", 40) + "End of the conversation"
 	m.data.Requests["r2"] = request
+	m.historySections = map[historySectionKey]historySectionMode{m.historyKey("w1", "r2", historyReply): historyFull}
 	find(t, m, "End of the conversation")
 
 	m = shortcut(m, tea.KeyCtrlU)

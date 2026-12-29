@@ -77,10 +77,14 @@ func TestRuntimeThinkingAppearsInTheTUIOnly(t *testing.T) {
 				terminal.expectAfter(h.context, t, checkpoint, expected)
 			}
 
+			if runtimeName == "codex" {
+				terminal.expectScreen(t, 35, 120, "recorded provider summary", screenHas("▾ Reasoning summary", thinkingFirstLine, thinkingLatestLine))
+				press("\x1b3", "▸ Reasoning summary")
+			}
 			press("\x0e\x0f", "▾ 2 steps")
 			terminal.expect(h.context, t, "▸ Thinking ·")
-			if strings.Contains(terminal.contents(), thinkingFirstLine) {
-				t.Fatal("thinking was expanded by default")
+			if strings.Contains(terminal.screen(35, 120), thinkingFirstLine) {
+				t.Fatal("the chronological thinking item was expanded before opening it")
 			}
 			if runtimeName == "claude-code" {
 				terminal.expect(h.context, t, "▸ Thinking (hidden by the provider)")

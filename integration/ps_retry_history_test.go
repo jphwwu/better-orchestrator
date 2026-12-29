@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,7 +89,21 @@ func TestPSRetryHistoryStaysSeparateFromDeliveryAndF3(t *testing.T) {
 	terminal.expectScreen(t, 35, 150, "the second failed attempt and the preceding failure", screenHas("1 older failure", ctrlLabel("R")+" retry"))
 	finished := retry(second, "completed")
 	inspectPS("◐ completed", "✕2")
-	terminal.expectScreen(t, 35, 150, "the successful worker card", screenHas("◐ completed", "2 older failures", "Check · passed"))
+	terminal.expectScreen(t, 35, 150, "the completed unread worker card, two older failures and the historical check", func(screen string) bool {
+		var completed, olderFailures, historicalCheck bool
+		for row := range strings.SplitSeq(screen, "\n") {
+			card, history, ok := strings.Cut(row, "││")
+			if !ok {
+				continue
+			}
+			fields := strings.Fields(strings.TrimPrefix(card, "│"))
+			completed = completed || (slices.Contains(fields, "◐") && slices.Contains(fields, "retry-writer") &&
+				slices.Contains(fields, "completed"))
+			olderFailures = olderFailures || strings.Contains(card, "2 older failures")
+			historicalCheck = historicalCheck || strings.Contains(history, "Check · passed · historical")
+		}
+		return completed && olderFailures && historicalCheck
+	})
 	terminal.typeKeys(t, "\x0c") // Ctrl+L opens Inbox.
 	terminal.expectScreen(t, 35, 150, "the successful Inbox row", screenHas("UNREAD", "completed", "2 older failures"))
 	terminal.detach(h.context, t)

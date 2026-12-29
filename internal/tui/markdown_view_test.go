@@ -26,6 +26,12 @@ func markdownModel(width, height int, reply string) model {
 	request := m.data.Requests["r1"]
 	request.Reply = reply
 	m.data.Requests["r1"] = request
+	// Markdown assertions inspect the complete source, including lines past
+	// the default conversation preview.
+	m.historySections = map[historySectionKey]historySectionMode{
+		m.historyKey("w1", "r1", historyPrompt): historyFull,
+		m.historyKey("w1", "r1", historyReply):  historyFull,
+	}
 
 	return m
 }

@@ -48,7 +48,10 @@ func (m model) hasSummary(requestID string, request core.Request) bool {
 func (m model) focusOrder(worker core.Worker) []toolGroupKey {
 	var keys []toolGroupKey
 	for _, requestID := range worker.RequestIDs {
-		request := m.data.Requests[requestID]
+		request, ok := m.historyRequest(worker.ID, requestID)
+		if !ok || m.historySections[m.historyKey(worker.ID, requestID, historyTimeline)] == historyFolded {
+			continue
+		}
 		if m.hasSummary(requestID, request) {
 			key := summaryKey(worker.ID, requestID)
 			keys = append(keys, key)
@@ -74,7 +77,10 @@ func (m model) focusedKey(worker core.Worker) (toolGroupKey, bool) {
 	}
 
 	for _, requestID := range worker.RequestIDs {
-		request := m.data.Requests[requestID]
+		request, ok := m.historyRequest(worker.ID, requestID)
+		if !ok {
+			continue
+		}
 		summary := summaryKey(worker.ID, requestID)
 		if m.hasSummary(requestID, request) && !m.expandedGroups[summary] && slices.ContainsFunc(m.historyEntries(worker.ID, requestID, request), func(entry historyEntry) bool {
 			return entry.key == key
@@ -201,6 +207,11 @@ func (m model) summaryLine(key toolGroupKey, request core.Request, selectedMCPSe
 // summary line of a finished request, and its tool groups unless the summary
 // is folded. A request that is still open shows its groups only.
 func (m model) addToolGroups(view *historyView, worker core.Worker, requestID string, request core.Request, focus toolGroupKey, width int) {
+	mode := m.historySections[m.historyKey(worker.ID, requestID, historyTimeline)]
+	if mode == historyFolded {
+		return
+	}
+	entries := m.historyEntries(worker.ID, requestID, request)
 	finished := m.hasSummary(requestID, request)
 	if finished {
 		key := summaryKey(worker.ID, requestID)
@@ -210,11 +221,21 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 
 		view.add(lineTarget{group: key}, m.summaryLine(key, request, worker.MCPServers, worker.Runtime, focus == key, width))
 		if !m.expandedGroups[key] {
+			if mode == historyDefault && m.compactConversation() {
+				m.addHistoryPreview(view, worker.Runtime, request, entries, width)
+			}
 			return
 		}
 	}
 
-	for _, entry := range m.historyEntries(worker.ID, requestID, request) {
+	// Reserve room for the other sections while a request streams steps.
+	if !finished && mode == historyDefault && m.compactConversation() && len(entries) > max(4, m.historyHeight()-11) &&
+		!slices.ContainsFunc(entries, func(entry historyEntry) bool { return focus == entry.key }) {
+		m.addHistoryPreview(view, worker.Runtime, request, entries, width)
+		return
+	}
+
+	for _, entry := range entries {
 		if focus == entry.key {
 			view.focused = len(view.text)
 		}
@@ -229,16 +250,97 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 			continue
 		}
 
-		group := *entry.tool
-		if group.Status == "declined" && group.ItemID != "" && slices.ContainsFunc(request.Approvals, func(approval core.Approval) bool {
-			return approval.ItemID == group.ItemID && isGrantedCodexEscalation(worker.Runtime, approval)
-		}) {
-			group.Status = codexSandboxRerun
-			group.Outcome, group.OutcomeReason = "", ""
-		}
+		group := displayedToolGroup(worker.Runtime, request, *entry.tool)
 
-		view.add(target, m.groupLines(entry.key, request, group, width)...)
+		if message, ok := request.SentNowForGroup(group); ok {
+			view.add(target, m.sentNowLines(entry.key, request, group, message, width)...)
+		} else {
+			view.add(target, m.groupLines(entry.key, request, group, width)...)
+		}
 	}
+}
+
+func displayedToolGroup(runtime core.Runtime, request core.Request, group core.ToolGroup) core.ToolGroup {
+	if group.Status == "declined" && group.ItemID != "" && slices.ContainsFunc(request.Approvals, func(approval core.Approval) bool {
+		return approval.ItemID == group.ItemID && isGrantedCodexEscalation(runtime, approval)
+	}) {
+		group.Status = codexSandboxRerun
+		group.Outcome, group.OutcomeReason = "", ""
+	}
+	return group
+}
+
+func (m model) addHistoryPreview(view *historyView, runtime core.Runtime, request core.Request, entries []historyEntry, width int) {
+	// Reasoning is shown in its own section. Preserve the order of the
+	// remaining entries and keep a late confirmation at its recorded step.
+	var recent []historyEntry
+	for _, entry := range slices.Backward(entries) {
+		if entry.tool != nil || entry.thinking.Message {
+			recent = append(recent, entry)
+			if len(recent) == 2 {
+				break
+			}
+		}
+	}
+	for _, entry := range slices.Backward(recent) {
+		var line string
+		if entry.tool == nil {
+			line = timedHistoryEntry("Message · "+oneLine(entry.thinking.Text), entry.thinking.StartedAt)
+		} else if message, ok := request.SentNowForGroup(*entry.tool); ok {
+			line = sentNowHeading(message) + " · " + oneLine(message.Text)
+		} else {
+			group := displayedToolGroup(runtime, request, *entry.tool)
+			call := group.Call
+			if diagnostic, _ := request.StepDiagnostic(group); diagnostic.HidesInvocation() {
+				call = diagnostic.Command
+			}
+			line = oneLine(group.Kind)
+			if call != "" {
+				line += " · " + oneLine(call)
+			}
+			line = timedHistoryEntry(line, group.StartedAt)
+			if outcome := oneLine(outcomeLabel(group)); outcome != "" {
+				tail := " · " + outcome
+				line = strings.TrimRight(fit(line, width-lipgloss.Width(tail)), " ") + tail
+			}
+		}
+		view.add(lineTarget{group: entry.key, preview: true}, fit(m.theme().muted.Render(line), width))
+	}
+	view.preview = len(entries) > 0
+}
+
+func sentNowHeading(message core.SentNowMessage) string {
+	sender := senderLabel(message.Sender)
+	if message.Sender == core.Coordinator {
+		sender = "Coordinator"
+	}
+	label := timedHistoryEntry(sender+" · sent now", message.SentAt)
+	if message.ConfirmedLate {
+		label += " · confirmed late"
+	}
+	return label
+}
+
+func (m model) sentNowLines(key toolGroupKey, request core.Request, group core.ToolGroup, message core.SentNowMessage, width int) []string {
+	s := m.theme()
+	marker, toggle := "  ", "▸"
+	if m.focusedGroups[key.workerID] == key {
+		marker = s.accent.Render("›") + " "
+	}
+	expanded := m.expandedGroups[key]
+	if expanded {
+		toggle = "▾"
+	}
+	label := sentNowHeading(message)
+	if !expanded {
+		label += " · " + oneLine(message.Text)
+	}
+	lines := []string{fit(marker+s.text.Render(toggle+" "+label), width)}
+	if expanded {
+		group.Call = message.Text
+		lines = append(lines, m.groupLines(key, request, group, width)[1:]...)
+	}
+	return lines
 }
 
 // requestDuration is how long a request ran, such as "52s" or "2m 10s". It is
@@ -296,6 +398,9 @@ func (m model) groupLines(key toolGroupKey, request core.Request, group core.Too
 	label := toggle + " " + group.Kind
 	if call != "" {
 		label += " " + oneLine(call)
+	}
+	if expanded && !group.StartedAt.IsZero() {
+		label += historyTime(group.StartedAt)
 	}
 	statusName := outcomeStatus(group)
 	status := lipgloss.NewStyle().Foreground(s.statusColor(statusName)).Render(statusGlyph(statusName) + " " + clean(outcomeLabel(group)))

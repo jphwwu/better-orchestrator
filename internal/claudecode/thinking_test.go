@@ -44,10 +44,10 @@ func TestClaudeCodeStreamsThinkingAndKeepsRedactedBlocksEmpty(t *testing.T) {
 		{TurnID: "turn", ItemID: "1", Delta: "\nSecond line"},
 		{TurnID: "turn", ItemID: "1", Done: true},
 		{TurnID: "turn", ItemID: "1", Text: &completed, Done: true},
-		{TurnID: "turn", ItemID: "2", Done: true},
-		{TurnID: "turn", ItemID: "3", Done: true},
+		{TurnID: "turn", ItemID: "2", Done: true, Withheld: true},
+		{TurnID: "turn", ItemID: "3", Done: true, Withheld: true},
 		{TurnID: "turn", ItemID: "4", Delta: "Complete summary", Done: true},
-		{TurnID: "turn", ItemID: "5", Done: true},
+		{TurnID: "turn", ItemID: "5", Done: true, Withheld: true},
 	}
 	if !reflect.DeepEqual(updates, want) || events != len(lines) {
 		t.Fatalf("thinking updates = %+v, runtime events = %d", updates, events)

@@ -163,10 +163,16 @@ func (m model) historyLayout() (rect, []string) {
 	width := max(1, h.w-4)
 	// The cause of a failed request stays pinned above the scrolling history.
 	var failure []string
+	var status []string
+	if rows >= 8 && m.compactConversation() && m.hasSelectedWorker() && !m.detailOpen() {
+		status = append(status, m.conversationMetadata(m.data.Workers[m.selected], width))
+		rows--
+	}
 	if worker, _, failed := m.selectedFailedWorker(); failed {
 		failure = m.failureLines(worker, width, rows-1)
 	}
-	return rect{x: h.x + 2, y: h.y + 1 + len(failure), w: width, h: max(1, rows-len(failure))}, failure
+	status = append(status, failure...)
+	return rect{x: h.x + 2, y: h.y + 1 + len(status), w: width, h: max(1, rows-len(failure))}, status
 }
 
 func (m model) historyHeight() int {
@@ -768,16 +774,23 @@ func (m model) mouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				return m.trigger("review")
 			case target.pendingQuestion != "":
 				m.openQuestion(target.requestID, target.pendingQuestion)
+			case target.sectionButton:
+				m.toggleHistorySection(target.section, target.preview)
+				after := m.historyLines(area.w)
+				m.keepHistoryLine(after, after.sectionIndex(target.section), msg.Y-area.y)
 			case target.resultID != "":
 				cmd := m.openResult(target.resultID)
 				return m, cmd
 			case target.group != (toolGroupKey{}):
+				if target.preview {
+					key := summaryKey(target.group.workerID, target.section.request)
+					m.expandedGroups[key] = true
+				}
 				m.focusedGroups[target.group.workerID] = target.group
 				m.toggleGroup()
 				// Keep the clicked group on the same screen row.
 				after := m.historyLines(area.w)
-				maxStart := max(0, len(after.text)-area.h)
-				m.offset = maxStart - min(max(after.focused-(msg.Y-area.y), 0), maxStart)
+				m.keepHistoryLine(after, after.focused, msg.Y-area.y)
 				m.followGroup = false
 			}
 		}

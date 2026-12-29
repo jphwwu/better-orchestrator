@@ -63,8 +63,8 @@ func TestInspectSelectedShortcutMatchesInboxFooterAndHelp(t *testing.T) {
 
 func TestOtherAltShortcutsInKeyHelpFollowThePlatform(t *testing.T) {
 	for goos, keys := range map[string][]string{
-		"darwin": {"⌥X", "⌥D", "⌃B/⌥I", "⌃S/⌥N", "⌥Backspace", "⌥↑/⌥↓", "⌥Enter", "⌥H"},
-		"linux":  {"Alt+X", "Alt+D", "Ctrl+B/Alt+I", "Ctrl+S/Alt+N", "Alt+Backspace", "Alt+↑/Alt+↓", "Alt+Enter", "Alt+H"},
+		"darwin": {"⌥X", "⌥D", "⌃B/⌥I", "⌃S/⌥N", "⌥Backspace", "⌥↑/⌥↓", "⌥Enter", "⌥H", "⌥1", "⌥2", "⌥3", "⌥4"},
+		"linux":  {"Alt+X", "Alt+D", "Ctrl+B/Alt+I", "Ctrl+S/Alt+N", "Alt+Backspace", "Alt+↑/Alt+↓", "Alt+Enter", "Alt+H", "Alt+1", "Alt+2", "Alt+3", "Alt+4"},
 	} {
 		for _, width := range []int{50, 80, 150} {
 			m := platformModel(width, 24, goos)
@@ -126,15 +126,14 @@ func TestCancelButtonStaysVisibleAndAlignedDuringApprovalReview(t *testing.T) {
 }
 
 func TestOtherControlShortcutsFollowThePlatform(t *testing.T) {
-	// The key help lists them, each next to what it does; a tall terminal
-	// shows the whole list.
+	// Check the key and its label together across the rendered help pages.
 	labels := []string{"Quit, workers keep running", "Scroll", "Previous or next history entry", "Expand or collapse the selected history entry",
 		"Fold or unfold a section", "Details of the worker", "Rendered or raw text", "Retry a failed request",
 		"Cancel the worker's work", "Decline a question"}
 
 	mac := platformModel(200, 96, "darwin")
 	mac.openHelp()
-	text := strings.Join(screen(mac), "\n")
+	text := strings.Join(pagedHelpRows(mac), "\n")
 	for index, key := range []string{"⌃C", "⌃U/⌃D", "⌃P/⌃N", "⌃O", "⌃G", "⌃E", "⌃T", "⌃R", "⌃K", "⌃X"} {
 		if !helpShows(text, key, labels[index]) {
 			t.Fatalf("macOS key help lacks %q next to %q:\n%s", key, labels[index], text)
@@ -146,7 +145,7 @@ func TestOtherControlShortcutsFollowThePlatform(t *testing.T) {
 
 	linux := platformModel(200, 96, "linux")
 	linux.openHelp()
-	text = strings.Join(screen(linux), "\n")
+	text = strings.Join(pagedHelpRows(linux), "\n")
 	for index, key := range []string{"Ctrl+C", "Ctrl+U/D", "Ctrl+P/N", "Ctrl+O", "Ctrl+G", "Ctrl+E", "Ctrl+T", "Ctrl+R", "Ctrl+K", "Ctrl+X"} {
 		if !helpShows(text, key, labels[index]) {
 			t.Fatalf("Linux key help lacks %q next to %q:\n%s", key, labels[index], text)

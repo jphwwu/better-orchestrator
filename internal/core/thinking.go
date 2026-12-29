@@ -21,6 +21,8 @@ type ThinkingBlock struct {
 	TurnID          string    `json:"turn_id"`
 	ItemID          string    `json:"item_id"`
 	Message         bool      `json:"message,omitempty"`
+	Summary         bool      `json:"summary,omitempty"`
+	Withheld        bool      `json:"withheld,omitempty"`
 	AfterToolGroups int       `json:"after_tool_groups"`
 	Text            string    `json:"text,omitempty"`
 	CutBytes        int       `json:"cut_bytes,omitempty"`
@@ -84,6 +86,8 @@ func (s *Service) recordThinking(run *workerRun, request *requestRun, update run
 	if update.Text != nil {
 		block.CutBytes = 0
 	}
+	block.Summary = block.Summary || update.Summary
+	block.Withheld = block.Withheld || update.Withheld
 	// A runtime can close an unfinished block while handling cancellation.
 	done := update.Done && r.Status != canceling
 	text := request.output.append(outputItem{turn: update.TurnID, item: update.ItemID, thinking: true, message: update.Message}, block.Text, update.Text, update.Delta, done)

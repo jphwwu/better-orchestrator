@@ -54,6 +54,7 @@ func (t *turnResult) observeReasoningItem(item toolItem, done bool) {
 	update := runtime.ThinkingUpdate{TurnID: t.turnID, ItemID: item.ID, Done: done}
 	if summary := reasoningText(item.ReasoningSummary); strings.TrimSpace(summary) != "" {
 		update.Text = &summary
+		update.Summary = true
 		if !done {
 			t.setReasoningStream(item.ID, reasoningStream{summary: true})
 		}
@@ -88,7 +89,7 @@ func (t *turnResult) observeReasoningDelta(method string, params turnNotificatio
 		index = params.SummaryIndex
 	}
 
-	update := runtime.ThinkingUpdate{TurnID: t.turnID, ItemID: params.ItemID, Delta: params.Delta}
+	update := runtime.ThinkingUpdate{TurnID: t.turnID, ItemID: params.ItemID, Delta: params.Delta, Summary: summary}
 	switch {
 	case found && summary != previous.summary:
 		empty := ""

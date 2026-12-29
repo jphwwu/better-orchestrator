@@ -194,6 +194,7 @@ func TestEscapeFromWorktreeReviewKeepsScrolledConversationAndDraft(t *testing.T)
 			request := m.data.Requests["r1"]
 			request.Reply = "First passage\n" + strings.Repeat("More conversation\n", 40) + "End of conversation"
 			m.data.Requests["r1"] = request
+			m.historySections = map[historySectionKey]historySectionMode{m.historyKey("w1", "r1", historyReply): historyFull}
 			m = typeText(m, "Draft for this worker")
 			m = shortcut(m, tea.KeyPgUp)
 			m = shortcut(m, tea.KeyPgUp)

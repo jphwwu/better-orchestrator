@@ -196,6 +196,9 @@ type Request struct {
 	UncertainWrite bool        `json:"uncertain_write,omitempty"`
 	ToolGroups     []ToolGroup `json:"tool_groups,omitempty"`
 
+	// SubmittedAt records when the service accepted the task.
+	SubmittedAt time.Time `json:"submitted_at,omitzero"`
+
 	// MCPTitleCoverage records the Copilot servers known to use the recorded
 	// title format for this request. Older requests did not record this.
 	MCPTitleCoverage []string `json:"mcp_title_coverage,omitempty"`

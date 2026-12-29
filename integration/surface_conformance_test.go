@@ -81,10 +81,18 @@ func (f surfaceFixture) inspect(receipt testReceipt, want surfaceState) {
 // A conversation shows multiple requests. Match the first message below each
 // status header, allowing for the cancellation summary before the message.
 func screenShowsRequest(screen, status, task string) bool {
+	promptHeaders := []string{
+		"│ ▾ Prompt · Coordinating agent · ",
+		"│ ▾ Follow-up prompt · Coordinating agent · ",
+		"│ Coordinating agent · ",
+	}
 	var requestStatus string
 	for _, line := range strings.Split(screen, "\n") {
-		if _, header, found := strings.Cut(line, "│ Coordinating agent · "); found {
-			requestStatus, _, _ = strings.Cut(header, " ")
+		for _, prefix := range promptHeaders {
+			if _, header, found := strings.Cut(line, prefix); found {
+				requestStatus, _, _ = strings.Cut(header, " ")
+				break
+			}
 		}
 		if _, message, found := strings.Cut(line, "│ │ "); found {
 			if requestStatus == status && strings.TrimSpace(strings.TrimSuffix(message, "│")) == task {
@@ -262,14 +270,22 @@ func TestSurfaceConformanceLifecycle(t *testing.T) {
 	})
 
 	t.Run("canceled header belongs to the interrupted request", func(t *testing.T) {
-		screen := "│ Coordinating agent · canceled │\n" +
+		legacy := "│ Coordinating agent · canceled │\n" +
 			"│ Request interrupted by a new message │\n" +
 			"│ │ " + sendNowUnconfirmedTask + " │\n" +
 			"│ Coordinating agent · queued │\n" +
 			"│ │ " + queuedTask + " │"
-		if !screenShowsRequest(screen, "canceled", sendNowUnconfirmedTask) ||
-			!screenShowsRequest(screen, "queued", queuedTask) || screenShowsRequest(screen, "canceled", queuedTask) {
-			t.Fatalf("matched a status outside its request:\n%s", screen)
+		sections := "│ ▾ Prompt · Coordinating agent · canceled · 14:32:19 │\n" +
+			"│ │ " + sendNowUnconfirmedTask + " │\n" +
+			"│ ▾ History │\n" +
+			"│ Request interrupted by a new message │\n" +
+			"│ ▾ Follow-up prompt · Coordinating agent · queued · 14:32:21 │\n" +
+			"│ │ " + queuedTask + " │"
+		for _, screen := range []string{legacy, sections} {
+			if !screenShowsRequest(screen, "canceled", sendNowUnconfirmedTask) ||
+				!screenShowsRequest(screen, "queued", queuedTask) || screenShowsRequest(screen, "canceled", queuedTask) {
+				t.Fatalf("matched a status outside its request:\n%s", screen)
+			}
 		}
 	})
 
