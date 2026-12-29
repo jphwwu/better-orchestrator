@@ -156,6 +156,7 @@ func readOnlyModel(release <-chan struct{}, observed chan<- bool) http.HandlerFu
 
 type terminalOutput struct {
 	input    *os.File
+	process  *os.Process
 	done     <-chan error
 	mu       sync.Mutex
 	text     bytes.Buffer
@@ -194,7 +195,7 @@ func openTerminalWith(h *harness, rows, columns uint16, args ...string) *termina
 		done <- command.Wait()
 		close(done)
 	}()
-	output := &terminalOutput{input: terminal, done: done}
+	output := &terminalOutput{input: terminal, process: command.Process, done: done}
 	read := make(chan struct{})
 	go func() {
 		defer close(read)

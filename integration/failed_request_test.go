@@ -1,13 +1,44 @@
 package integration
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
+)
+
+func waitForOpenCodeRetryRelease(checkout string) error {
+	path := filepath.Join(checkout, releaseOpenCodeRetry)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(eventDeadline)
+	defer deadline.Stop()
+	for {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			return fmt.Errorf("OpenCode retry fixture did not receive %s", releaseOpenCodeRetry)
+		}
+	}
+}
+
+const (
+	failedOpenCodeTask   = "Implement the failing ticket."
+	holdOpenCodeRetry    = ".hold-opencode-retry"
+	releaseOpenCodeRetry = ".release-opencode-retry"
+	openCodeRetryFailure = "RetryFixtureFailure"
 )
 
 type failedRequestStatus struct {
@@ -30,7 +61,7 @@ func listedWorkers(h *harness) []listedWorker {
 func TestFailedOpenCodeRequestIsMarkedRetriedAndRestartedWithAnotherModel(t *testing.T) {
 	t.Setenv("BO_TEST_OPENCODE_ECHO", "1")
 	h := newOpenCodeFixture(t)
-	const task = "Implement the failing ticket."
+	const task = failedOpenCodeTask
 	first := cliJSON[testReceipt](h, "start", "--runtime", "opencode", "--repo", h.repo, "--model", "openai/broken-model", "--task", task)
 	if result := cliJSON[testRequest](h, "wait", first.RequestID); result.Status != "failed" || !strings.Contains(result.Error, "session/prompt failed") {
 		t.Fatalf("first request = %+v", result)
@@ -47,19 +78,44 @@ func TestFailedOpenCodeRequestIsMarkedRetriedAndRestartedWithAnotherModel(t *tes
 	terminal.expect(h.context, t, ctrlLabel("R")+" retry")
 
 	// Retry runs the same task again; the unchanged model fails again.
+	writeOpenCodeFixtureFile(t, filepath.Join(h.repo, holdOpenCodeRetry), "")
+	beforeRetry := len(terminal.contents())
 	terminal.typeKeys(t, "\x12")
-	pollUntil(t, func() bool { return listedWorkers(h)[0].LatestRequestID != first.RequestID })
+	terminal.expectAfter(h.context, t, beforeRetry, "User · working")
 	retried := listedWorkers(h)[0].LatestRequestID
-	if result := cliJSON[testRequest](h, "wait", retried); result.Status != "failed" || !strings.Contains(result.Error, "session/prompt failed") {
-		t.Fatalf("retried request = %+v", result)
+	if retried == first.RequestID {
+		t.Fatal("retry did not record a new request")
 	}
+	if status := cliJSON[failedRequestStatus](h, "status", retried); status.Status != "working" {
+		t.Fatalf("retry was not held while the TUI showed it working: %+v", status)
+	}
+	beforeFailure := len(terminal.contents())
+	func() {
+		// Hold this test's TUI while the service publishes the failure.
+		if err := terminal.process.Signal(syscall.SIGSTOP); err != nil {
+			t.Fatalf("pause fixture TUI: %v", err)
+		}
+		defer func() {
+			if err := terminal.process.Signal(syscall.SIGCONT); err != nil {
+				t.Errorf("resume fixture TUI: %v", err)
+			}
+		}()
+		writeOpenCodeFixtureFile(t, filepath.Join(h.repo, releaseOpenCodeRetry), "")
+		if result := cliJSON[testRequest](h, "wait", retried); result.Status != "failed" ||
+			!strings.Contains(result.Error, "session/prompt failed") || !strings.Contains(result.Error, openCodeRetryFailure) {
+			t.Fatalf("retried request = %+v", result)
+		}
+		if strings.Contains(terminal.contents(), openCodeRetryFailure) {
+			t.Fatal("the fixture TUI refreshed before it was resumed")
+		}
+	}()
 	if status := cliJSON[failedRequestStatus](h, "status", first.RequestID); status.CanRetry {
 		t.Fatalf("a superseded failure still offers a retry: %+v", status)
 	}
 
 	// The CLI can see the failed retry before the TUI receives its update.
-	// Wait for the retried request itself to be displayed as failed.
-	terminal.expect(h.context, t, "User · failed")
+	// Only the latest failed request shows its cause in the failure banner.
+	terminal.expectAfter(h.context, t, beforeFailure, openCodeRetryFailure)
 
 	// Restart with another model asks for provider/model and reruns the task.
 	terminal.typeKeys(t, "\x1b[19~")

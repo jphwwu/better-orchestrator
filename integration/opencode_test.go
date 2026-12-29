@@ -1367,7 +1367,20 @@ func serveOpenCodeFixture(option string) error {
 				break
 			}
 			if model == "openai/broken-model" {
-				response["error"] = packet{"code": -32603, "message": "Insufficient balance for this provider"}
+				cause := "Insufficient balance for this provider"
+				if text == failedOpenCodeTask {
+					_, err := os.Stat(filepath.Join(checkout, holdOpenCodeRetry))
+					switch {
+					case err == nil:
+						if err := waitForOpenCodeRetryRelease(checkout); err != nil {
+							return err
+						}
+						cause = openCodeRetryFailure
+					case !errors.Is(err, os.ErrNotExist):
+						return err
+					}
+				}
+				response["error"] = packet{"code": -32603, "message": cause}
 				break
 			}
 			if text == "Authentication failure." {

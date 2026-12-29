@@ -160,9 +160,11 @@ func (f *checkFixture) edit(value string) {
 	}
 }
 
+const checkFixtureWaitLimit = 10 * time.Second
+
 func (f *checkFixture) wait(id string) RequestStatus {
 	f.Helper()
-	ctx, cancel := context.WithTimeout(f.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(f.Context(), checkFixtureWaitLimit)
 	defer cancel()
 	status, err := f.WaitStatus(ctx, id)
 	if err != nil {

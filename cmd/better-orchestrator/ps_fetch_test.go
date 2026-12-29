@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
 type psTestResult struct {
@@ -39,7 +41,11 @@ func awaitPSValue[T any](t *testing.T, values <-chan T) T {
 func TestPSLimitsFetchesAndKeepsHealthyResultsAfterSeveralSlowServices(t *testing.T) {
 	root := psStateDirectory(t)
 	const slow = psFetchConcurrency + 1
-	entered := make(chan struct{}, slow)
+	type arrival struct {
+		index int
+		at    time.Time
+	}
+	entered := make(chan arrival, slow+1)
 	var legacy *psService
 	for index := range slow {
 		service := startPSHandler(t, root, fmt.Sprintf("slow-%02d", index), func(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +53,7 @@ func TestPSLimitsFetchesAndKeepsHealthyResultsAfterSeveralSlowServices(t *testin
 				http.NotFound(w, r)
 				return
 			}
-			entered <- struct{}{}
+			entered <- arrival{index, time.Now()}
 			<-r.Context().Done()
 		})
 		if index == 0 {
@@ -59,6 +65,7 @@ func TestPSLimitsFetchesAndKeepsHealthyResultsAfterSeveralSlowServices(t *testin
 			http.NotFound(w, r)
 			return
 		}
+		entered <- arrival{slow, time.Now()}
 		_, _ = io.WriteString(w, `{
 			"workers":[{"id":"worker_HEALTHY","name":"healthy","status":"ready","run_label":"Audit",
 				"role":"writing","commit":"auto","latest_request_id":"latest","request_ids":["latest"]}],
@@ -67,21 +74,48 @@ func TestPSLimitsFetchesAndKeepsHealthyResultsAfterSeveralSlowServices(t *testin
 			"run_costs":{"Audit":"codex 1 in, 2 out tokens"}
 		}`)
 	})
-	result := make(chan psTestResult, 1)
-	started := time.Now()
-	go func() { result <- callPSForTest(t.Context(), "--run", "Audit") }()
-	for range psFetchConcurrency {
-		awaitPSValue(t, entered)
+	type timedPSResult struct {
+		psTestResult
+		started time.Time
+		elapsed time.Duration
 	}
-	select {
-	case <-entered:
-		t.Fatal("more than one batch of fetches started while every slot was occupied")
-	case <-time.After(100 * time.Millisecond):
+	result := make(chan timedPSResult, 1)
+	go func() {
+		started := time.Now()
+		got := callPSForTest(t.Context(), "--run", "Audit")
+		// Record completion before the test goroutine can be scheduled to receive it.
+		result <- timedPSResult{got, started, time.Since(started)}
+	}()
+	arrivals := make([]arrival, 0, slow+1)
+	for range psFetchConcurrency {
+		arrivals = append(arrivals, awaitPSValue(t, entered))
 	}
 
 	got := awaitPSValue(t, result)
-	if elapsed := time.Since(started); elapsed > psFetchBudget {
-		t.Errorf("ps took %s, budget %s", elapsed, psFetchBudget)
+	for len(entered) > 0 {
+		arrivals = append(arrivals, <-entered)
+	}
+	// Every first-batch socket stalls. No client slot can free before the
+	// deadline of its fetch, including the legacy slot that falls back to /snapshot.
+	const firstBatchDeadline = (psFetchBudget - 250*time.Millisecond) / 2
+	for _, event := range arrivals {
+		elapsed := event.at.Sub(got.started)
+		if event.index < psFetchConcurrency {
+			t.Logf("first batch: service %d entered at %s", event.index, elapsed)
+			continue
+		}
+		t.Logf("second batch: service %d entered at %s", event.index, elapsed)
+		if elapsed < firstBatchDeadline {
+			t.Errorf("service %d started at %s while every fetch slot was occupied", event.index, elapsed)
+		}
+	}
+	t.Logf("ps output finished at %s", got.elapsed)
+	discovery := time.Now()
+	sessions, rejected, err := local.SessionsForReport()
+	t.Logf("session discovery (separate sample): %d sockets, %d rejected in %s, error %v",
+		len(sessions), rejected, time.Since(discovery), err)
+	if got.elapsed > psFetchBudget {
+		t.Errorf("ps took %s, budget %s", got.elapsed, psFetchBudget)
 	}
 	want := fmt.Sprintf("(%d unavailable, 1 received: timed out)", slow)
 	if got.err == nil || !strings.Contains(got.err.Error(), want) || strings.Contains(got.err.Error(), root) ||

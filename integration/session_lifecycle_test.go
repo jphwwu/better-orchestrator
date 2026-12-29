@@ -585,6 +585,14 @@ func serveSessionFixture() error {
 						return err
 					}
 				}
+			case gitConcurrencyBusyTask:
+				unconfirmedModelTurn = turnID
+				continue
+			case gitConcurrencyReadyTask, gitConcurrencyCreateTask, gitConcurrencyInspectTask,
+				gitConcurrencyNewTask, gitConcurrencyIndependentTask, gitConcurrencyFollowUpTask:
+				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": reply}}); err != nil {
+					return err
+				}
 			case "Revised shipping rule":
 				if err := emit("item/completed", packet{"item": packet{"type": "agentMessage", "text": "Noted"}}); err != nil {
 					return err
