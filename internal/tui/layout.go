@@ -53,11 +53,15 @@ func (m model) geometry() geometry {
 			return g
 		}
 		g.workers = body
-		if width >= 100 && body.h >= 20 && m.hasSelectedWorker() && m.err == nil {
-			// Leave room for six two-line workers and three section headings.
+		if m.hasSelectedWorker() && m.err == nil {
 			const previewRows = 3
-			g.workers.h -= previewRows
-			g.preview = rect{x: body.x, y: body.y + g.workers.h, w: width, h: previewRows}
+			listHeight := body.h - previewRows
+			// Keep the roomy layout's preview when its list scrolls. In smaller
+			// terminals a preview only uses rows the list can spare.
+			if width >= 100 && body.h >= 20 || listHeight >= m.compactListHeight() {
+				g.workers.h = listHeight
+				g.preview = rect{x: body.x, y: body.y + g.workers.h, w: width, h: previewRows}
+			}
 		}
 		return g
 	}

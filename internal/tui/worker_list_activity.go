@@ -102,7 +102,7 @@ func providerPermissionWait(worker core.Worker) bool {
 		(worker.Stalled != nil && worker.Stalled.PendingPermission != "")
 }
 
-func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name string, width int, base, nameStyle lipgloss.Style, prefix, attention string) []string {
+func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name string, width int, base, nameStyle lipgloss.Style, prefix, attention string, numbered bool) []string {
 	s := m.theme()
 	list := worker.ListActivity
 	status, since := m.workerRowStatus(worker, info)
@@ -152,7 +152,7 @@ func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name strin
 	task := oneLine(list.Task)
 	if task == "" {
 		task = name
-		if worker.Name == "" && m.ambiguousWorkerName(worker) {
+		if !numbered && worker.Name == "" && m.ambiguousWorkerName(worker) {
 			task = m.shortWorkerID(worker) + " " + task
 		}
 	}
@@ -166,10 +166,19 @@ func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name strin
 		status += partSeparator + info.requestNote
 		resultDetail = info.olderFailuresText()
 	}
-	if name != "" && task != name && lipgloss.Width(prefix+glyph+name+partSeparator+task+"  "+status+attention) <= width {
-		task = name + partSeparator + task
-	}
 	titleWidth := max(1, width-lipgloss.Width(prefix+glyph+status+attention)-1)
+	if name != "" && task != name {
+		switch {
+		case lipgloss.Width(name+partSeparator+task)+1 <= titleWidth:
+			task = name + partSeparator + task
+		case numbered:
+			if titleWidth >= 16 {
+				task = ansi.Truncate(name, titleWidth/2, "…") + partSeparator + task
+			} else {
+				task = name
+			}
+		}
+	}
 	title := prefix + stateStyle.Render(glyph) + nameStyle.Render(ansi.Truncate(task, titleWidth, "…")) +
 		base.Render(" ") + stateStyle.Render(status) + marker
 

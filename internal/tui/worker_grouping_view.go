@@ -116,7 +116,21 @@ func (section workerSection) attentionMarkers() string {
 	return markers
 }
 
+func (m model) workerRowName(worker core.Worker) string {
+	name := oneLine(worker.DisplayName())
+	if m.workerGrouping() == local.GroupByRun && worker.RunLabel != "" {
+		if suffix, found := strings.CutPrefix(name, worker.RunLabel+" "); found {
+			return suffix
+		}
+	}
+	return name
+}
+
 func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, selected bool, attention string) []string {
+	return m.groupedWorkerEntryNumbered(worker, info, width, selected, attention, 0)
+}
+
+func (m model) groupedWorkerEntryNumbered(worker core.Worker, info cardInfo, width int, selected bool, attention string, number int) []string {
 	s := m.theme()
 	base, nameStyle := s.text, s.bold
 	prefix := "  "
@@ -126,14 +140,12 @@ func (m model) groupedWorkerEntry(worker core.Worker, info cardInfo, width int, 
 		prefix = base.Foreground(s.palette.groupAccent).Render("▌ ")
 	}
 
-	name := oneLine(worker.DisplayName())
-	if m.workerGrouping() == local.GroupByRun && worker.RunLabel != "" {
-		if suffix, found := strings.CutPrefix(name, worker.RunLabel+" "); found {
-			name = suffix
-		}
+	name := m.workerRowName(worker)
+	if number > 0 {
+		name = fmt.Sprintf("#%d %s", number, name)
 	}
 	if worker.ListActivity != nil {
-		return m.activityWorkerEntry(worker, info, name, width, base, nameStyle, prefix, attention)
+		return m.activityWorkerEntry(worker, info, name, width, base, nameStyle, prefix, attention, number > 0)
 	}
 
 	info, resultDetail := info.compactResult()
