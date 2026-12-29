@@ -172,6 +172,41 @@ func TestOnboardingStaysOffWhenTheScopeHidesWorkers(t *testing.T) {
 	}
 }
 
+func TestDiscoveryDoesNotTreatACrashedPrivateSessionAsFirstUse(t *testing.T) {
+	root, err := os.MkdirTemp("/tmp", "bo-private-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", root)
+	dir := filepath.Join(root, core.SessionsDirectory, "stopped")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.json"), []byte(`{"pid":2147483647}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "tui.sock")
+	socket, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket.SetUnlinkOnClose(false)
+	if err := socket.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "stopped"} {
+		m := startModel(t.Context(), id, nil)
+		next, _ := m.Update(m.discover())
+		if next.(model).setupShown() {
+			t.Errorf("stale private socket enabled onboarding with requested session %q", id)
+		}
+	}
+}
+
 func TestDiscoveryDoesNotTreatAnUnansweredSocketAsNoSession(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stale=%v", stale), func(t *testing.T) {

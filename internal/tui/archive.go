@@ -49,7 +49,10 @@ func (m *model) refreshArchive() tea.Cmd {
 }
 
 // closedWorkersCounted carries how many closed workers the archive holds.
-type closedWorkersCounted struct{ count int }
+type closedWorkersCounted struct {
+	generation uint64
+	count      int
+}
 
 // countClosedWorkers counts the workers of the archive, so an empty worker list
 // can say that closed workers are there. It leaves their conversations alone.
@@ -61,7 +64,7 @@ func (m model) countClosedWorkers() tea.Cmd {
 			return nil
 		}
 
-		return closedWorkersCounted{count: len(m.scopeArchive(workers))}
+		return closedWorkersCounted{generation: m.closedCount.generation, count: len(m.scopeArchive(workers))}
 	}
 }
 
@@ -70,7 +73,9 @@ func (m model) countClosedWorkers() tea.Cmd {
 const closedWorkerRecountInterval = 30 * time.Second
 
 type closedWorkerCount struct {
-	at time.Time
+	// Scope changes and newer archive reads supersede a count in flight.
+	generation uint64
+	at         time.Time
 	// workers names the live workers of every session at that time.
 	workers string
 }
@@ -93,7 +98,7 @@ func (m *model) recountClosedWorkers(tabs []sessionTab, now time.Time) tea.Cmd {
 		return nil
 	}
 
-	m.closedCount = closedWorkerCount{at: now, workers: workers}
+	m.closedCount = closedWorkerCount{generation: m.closedCount.generation + 1, at: now, workers: workers}
 	return m.countClosedWorkers()
 }
 
@@ -137,6 +142,7 @@ func (m *model) finishArchiveLoad(msg archiveLoaded) {
 	view.loading, view.err = false, msg.err
 	view.workers = m.scopeArchive(msg.workers)
 	if msg.err == nil {
+		m.closedCount.generation++
 		m.closedWorkers = len(view.workers)
 	}
 	for index, entry := range view.workers {

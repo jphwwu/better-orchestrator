@@ -256,6 +256,35 @@ func TestEmptyListStaysNoWorkersYetWithoutClosedWorkers(t *testing.T) {
 	}
 }
 
+func TestClosedWorkerCountDoesNotCrossRepositoryScopes(t *testing.T) {
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", t.TempDir())
+	m := emptyModel(105, 1)
+	m.scope = &local.RepositoryScope{Name: "alpha", CommonDir: t.TempDir()}
+	m.requested, m.allTabs = m.current, m.sessions
+	start := time.Now()
+	delayed := m.recountClosedWorkers(m.allTabs, start)
+	if delayed == nil {
+		t.Fatal("missing initial count")
+	}
+	m = shortcut(m, tea.KeyF12)
+	if m.scopeActive() || m.closedWorkers != 0 {
+		t.Fatalf("switching to all repositories kept the scoped count %d", m.closedWorkers)
+	}
+	if m.recountClosedWorkers(m.allTabs, start.Add(time.Second)) == nil {
+		t.Fatal("reused the scoped count with the same live workers")
+	}
+	m.archive = &archiveView{loading: true}
+	next, _ := m.Update(archiveLoaded{view: m.archive, workers: []local.ArchivedWorker{{}, {}}})
+	late := delayed()
+	if late == nil {
+		t.Fatal("missing late scoped response")
+	}
+	next, _ = next.(model).Update(late)
+	if got := next.(model).closedWorkers; got != 2 {
+		t.Fatalf("late scoped count replaced the archive result with %d", got)
+	}
+}
+
 func TestClosedWorkerCountFollowsTheArchive(t *testing.T) {
 	m := emptyModel(120, 0)
 	next, _ := m.Update(closedWorkersCounted{count: 3})

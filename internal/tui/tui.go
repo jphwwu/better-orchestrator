@@ -273,7 +273,7 @@ func (m model) Init() tea.Cmd {
 }
 
 func (m model) discover() tea.Msg {
-	infos, rejected, err := local.SessionsForReport()
+	infos, rejected, err := local.SessionsForDiscovery()
 	if err != nil {
 		return discoveryMessage{err: err}
 	}
@@ -526,7 +526,9 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case quotasLoaded:
 		m.finishQuotasLoad(msg)
 	case closedWorkersCounted:
-		m.closedWorkers = msg.count
+		if msg.generation == m.closedCount.generation {
+			m.closedWorkers = msg.count
+		}
 	case settingsSaved:
 		cmd := m.finishSettingsSave(msg)
 		return m, cmd

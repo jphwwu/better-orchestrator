@@ -134,6 +134,8 @@ func (m *model) toggleScope() {
 	}
 
 	m.showAll = !m.showAll
+	m.closedWorkers = 0
+	m.closedCount = closedWorkerCount{generation: m.closedCount.generation + 1}
 	m.offset = 0
 	m.updateSessions(m.scopeTabs(m.allTabs))
 	if m.liveView != nil {

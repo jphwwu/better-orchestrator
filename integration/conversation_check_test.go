@@ -11,12 +11,6 @@ import (
 )
 
 func TestHistoricalCheckAcrossConversationF10AndCLI(t *testing.T) {
-	fixture, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("BETTER_ORCHESTRATOR_TEST_CODEX", fixture)
-	t.Setenv("BETTER_ORCHESTRATOR_TEST_SESSION_FIXTURE", "1")
 	t.Setenv("BETTER_ORCHESTRATOR_REPO", "")
 	t.Setenv("BETTER_ORCHESTRATOR_SESSION", "")
 	t.Setenv("HOME", t.TempDir())
@@ -25,7 +19,7 @@ func TestHistoricalCheckAcrossConversationF10AndCLI(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_COUNT", "0")
 	t.Setenv("GIT_TEMPLATE_DIR", t.TempDir())
-	h := newHarness(t, nil) // The App Server fixture uses stdio. No provider listener.
+	h := newSessionFixtureWithHandler(t, nil)
 	base := commitInitialFile(h)
 	owner := inCodexThread(h, deliveryOwnerSession)
 	const check = "grep -qx main shared.txt"

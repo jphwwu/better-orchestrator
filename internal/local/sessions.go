@@ -227,6 +227,17 @@ func Sessions() ([]SessionInfo, error) {
 // SessionsForReport also counts inaccessible locations, so an incomplete
 // inventory cannot be mistaken for an idle service. Never expose their paths.
 func SessionsForReport() ([]SessionInfo, int, error) {
+	return listSessionCandidates(false)
+}
+
+// SessionsForDiscovery counts abandoned private sockets as unavailable.
+// The TUI needs to distinguish an interrupted session from a first launch.
+// Process reports still omit services whose processes have exited.
+func SessionsForDiscovery() ([]SessionInfo, int, error) {
+	return listSessionCandidates(true)
+}
+
+func listSessionCandidates(countStopped bool) ([]SessionInfo, int, error) {
 	rejected := 0
 	available := func(path string, kind, mode os.FileMode) bool {
 		err := checkPrivate(path, kind, mode)
@@ -270,6 +281,9 @@ func SessionsForReport() ([]SessionInfo, int, error) {
 			info.ID, info.StateDir, info.Shared = entry.Name(), dir, false
 		}
 		if info.PID > 0 && errors.Is(syscall.Kill(info.PID, 0), syscall.ESRCH) {
+			if countStopped {
+				rejected++
+			}
 			continue
 		}
 		owned = append(owned, info)
