@@ -296,6 +296,17 @@ func (s *Service) removeReservedWorktree(ctx context.Context, review cleanupRevi
 		if err := checkRemovalContent(ctx, tree, record.Accepted.Head); err != nil {
 			return err
 		}
+		// The raw revision excludes ignored files. Check them after all
+		// slow probes, before recording that a merged checkout is safe.
+		if record.Accepted.Integrated != "" {
+			files, err := cleanupChanges(ctx, tree.Path, false)
+			if err != nil {
+				return err
+			}
+			if len(files) > 0 {
+				return errors.New("the checkout holds uncommitted or ignored files")
+			}
+		}
 		if err := cleanupContextError(ctx); err != nil {
 			return fmt.Errorf("final worktree check: %w", err)
 		}

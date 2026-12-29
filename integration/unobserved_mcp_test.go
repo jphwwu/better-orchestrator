@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,6 +49,30 @@ func writeUnobservedMCPCall(stdin io.Writer, stdout io.Reader, name string, argu
 	})
 }
 
+// encoding/json accepts repeated keys and case variants. Never let a
+// later field overwrite the ID or result of a different response.
+func uniqueRPCFields(data []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		key, err := decoder.Token()
+		name, ok := key.(string)
+		name = strings.ToLower(name)
+		if err != nil || !ok || seen[name] {
+			return false
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func readMCPInitializeResponse(stdout io.Reader, requestID int) error {
 	// Stdio MCP sends one message per line. Scanner also bounds the frame size.
 	input := bufio.NewScanner(stdout)
@@ -61,7 +86,7 @@ func readMCPInitializeResponse(stdout io.Reader, requestID int) error {
 			Result  json.RawMessage `json:"result"`
 			Error   json.RawMessage `json:"error"`
 		}
-		if err := json.Unmarshal(input.Bytes(), &message); err != nil || message.JSONRPC != "2.0" {
+		if err := json.Unmarshal(input.Bytes(), &message); err != nil || message.JSONRPC != "2.0" || !uniqueRPCFields(input.Bytes()) {
 			return fmt.Errorf("invalid JSON-RPC message while waiting for response ID %d", requestID)
 		}
 		if message.Method != nil {
@@ -152,6 +177,11 @@ func TestUnobservedMCPCallInitialization(t *testing.T) {
 			name:      "foreign response ID before matching result",
 			replies:   strings.Replace(valid, `"id":1`, `"id":2`, 1) + "\n" + valid,
 			wantError: "unexpected response ID 2, expected 1",
+		},
+		{
+			name:      "duplicate response ID",
+			replies:   strings.Replace(valid, `"id":1`, `"id":2,"id":1`, 1),
+			wantError: "invalid JSON-RPC message",
 		},
 		{
 			name:      "string response ID",

@@ -53,6 +53,12 @@ func TestGitWorktreeOperationsLeaveOtherWorkersResponsive(t *testing.T) {
 				if err := pendingStart.Start(); err != nil {
 					t.Fatal(err)
 				}
+				defer func() {
+					if pendingStart.ProcessState == nil {
+						gate.unblock(t)
+						_ = pendingStart.Wait()
+					}
+				}()
 			} else {
 				target = cliJSON[testReceipt](h, "start", "--repo", h.repo, "--role", "writing", "--task", gitConcurrencyInspectTask)
 				if result := cliJSON[testRequest](h, "wait", target.RequestID); result.Status != "completed" {

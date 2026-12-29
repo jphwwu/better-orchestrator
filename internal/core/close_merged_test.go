@@ -469,3 +469,38 @@ func TestRestartFinishesTheBranchStepOfAMergedRemoval(t *testing.T) {
 
 	waitUntil(t, "the branch to go", func() bool { return !branchExists(t, repo, worker.Worktree.Branch) })
 }
+
+func TestMergedRemovalKeepsIgnoredFileAddedDuringFinalProbe(t *testing.T) {
+	repo := initMergedRepository(t)
+	service, worker := startFinishedWriter(t, repo, twoCommits)
+	squashAndPublish(t, repo, worker.Worktree.Branch)
+	review, err := service.cleanupCandidate(worker.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review.skipIgnored, review.allowMerged, review.deleteBranch = true, true, true
+	review.authority = removalByClose
+	preview, err := service.inspectReview(t.Context(), review)
+	if err != nil || preview.Token == "" {
+		t.Fatalf("preview = %+v, %v", preview, err)
+	}
+	late := filepath.Join(worker.Worktree.Path, "late.log")
+	probes := 0
+	review.beforeRemove = func(CleanupPreview) string {
+		probes++
+		if probes == 2 {
+			if err := os.WriteFile(late, []byte("late"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return ""
+	}
+	_, err = service.removeInspectedWorktree(t.Context(), review, preview.Token)
+	if probes != 2 || err == nil || !strings.Contains(err.Error(), "ignored files") {
+		t.Errorf("probes = %d, want refusal after final probe, got %v", probes, err)
+	}
+	if data, err := os.ReadFile(late); err != nil || string(data) != "late" {
+		t.Fatalf("late file = %q, %v", data, err)
+	}
+	requireCloseState(t, worker, true, true)
+}

@@ -60,7 +60,7 @@ test) case "$*" in *" ./integration") printf '%s\n' "$*" >> "`+f.tools+`/integra
 	# Keep a child in the shard's process group and reap it on termination.
 	if [ -f "`+f.tools+`/hang" ]; then
 		case "$*" in *" -run "*)
-			sleep 30 &
+			while [ -f "`+f.tools+`/hang" ]; do sleep 0.1; done &
 			child=$!
 			trap 'wait "$child"; exit 143' TERM
 			printf '%s %s\n' "$$" "$child" >> "`+f.tools+`/shard-pids"
@@ -407,7 +407,11 @@ func TestIntegrationCheckRunsInOneProcess(t *testing.T) {
 func TestInterruptedCheckEndsItsShards(t *testing.T) {
 	f := newCheckFixture(t)
 	f.write(filepath.Join(f.tools, "tests"), "TestOne\nTestTwo\nTestThree\nTestFour\n", 0o644)
-	f.write(filepath.Join(f.tools, "hang"), "", 0o644)
+	gate := filepath.Join(f.tools, "hang")
+	f.write(gate, "", 0o644)
+	// Release the fake children on all failure paths without signaling
+	// a recorded PID that may already belong to an unrelated process.
+	defer os.Remove(gate)
 
 	command := f.newCommand(f.root, "scripts/check.sh")
 	if err := command.Start(); err != nil {
@@ -415,6 +419,7 @@ func TestInterruptedCheckEndsItsShards(t *testing.T) {
 	}
 	defer func() {
 		if command.ProcessState == nil {
+			_ = os.Remove(gate)
 			_ = command.Process.Signal(syscall.SIGTERM)
 			_ = command.Wait()
 		}
@@ -433,12 +438,18 @@ func TestInterruptedCheckEndsItsShards(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// A broken process-group shutdown must not strand the parent in Wait.
+	watchdog := time.AfterFunc(10*time.Second, func() { _ = os.Remove(gate) })
+	defer watchdog.Stop()
 	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	var exit *exec.ExitError
 	if err := command.Wait(); !errors.As(err, &exit) || exit.ExitCode() != 143 {
 		t.Errorf("interrupted check: want exit code 143, got %v", err)
+	}
+	if !watchdog.Stop() {
+		t.Fatal("shards did not terminate while the child gate was held")
 	}
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -459,7 +470,6 @@ func TestInterruptedCheckEndsItsShards(t *testing.T) {
 			ended = errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 		}
 		if !ended {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Errorf("shard process %d kept running after the check was terminated", pid)
 		}
 	}

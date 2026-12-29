@@ -320,18 +320,6 @@ func (s *Service) checkMergedUnchanged(ctx context.Context, review cleanupReview
 	if ref != "refs/heads/"+tree.Branch || head != accepted.Head {
 		return errors.New("the checkout moved while it was checked")
 	}
-	files, err := cleanupChanges(ctx, tree.Path, false)
-	if err != nil {
-		return err
-	}
-	if len(files) > 0 {
-		return errors.New("the checkout holds uncommitted or ignored files")
-	}
-	if review.beforeRemove != nil {
-		if reason := review.beforeRemove(CleanupPreview{Head: head, Integrated: accepted.Integrated}); reason != "" {
-			return errors.New(reason)
-		}
-	}
 	evidence, err := branchEvidence(tree.CommonDir, tree.Branch, accepted.Head)
 	if err != nil || evidence != accepted.BranchEvidence {
 		return errors.Join(errors.New("the branch changed while the worktree was checked"), err)
@@ -345,6 +333,13 @@ func (s *Service) checkMergedUnchanged(ctx context.Context, review cleanupReview
 	}
 	if origin != accepted.Integrated {
 		return errors.New(originMain + " moved while the worktree was checked")
+	}
+	// The merge proof can take time. Recheck occupancy and local work
+	// after it, while the removal is still reserved.
+	if review.beforeRemove != nil {
+		if reason := review.beforeRemove(CleanupPreview{Head: head, Integrated: accepted.Integrated}); reason != "" {
+			return errors.New(reason)
+		}
 	}
 
 	return nil
