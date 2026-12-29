@@ -26,6 +26,10 @@ func (m model) workerList(width int, g geometry) []string {
 	}
 
 	var lines, labels []string
+	var numbers map[workerListSelection]int
+	if g.compact {
+		numbers = m.compactWorkerNumbers()
+	}
 	list := m
 	for _, entry := range entries {
 		if entry.selection.sessionID != list.current {
@@ -84,6 +88,8 @@ func (m model) workerList(width int, g geometry) []string {
 			marker = " " + marker
 		}
 		switch {
+		case numbers[entry.selection] > 0:
+			lines = append(lines, list.groupedWorkerEntryNumbered(worker, info, width, entry.selected, marker, numbers[entry.selection])...)
 		case m.showsSectionHeaders(), entry.rows == workerEntryRows && worker.ListActivity != nil && (g.compact || !m.flatWorkerList()):
 			lines = append(lines, list.groupedWorkerEntry(worker, info, width, entry.selected, marker)...)
 		case entry.rows == workerCardRows:

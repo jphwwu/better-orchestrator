@@ -370,7 +370,7 @@ The shared coordinator socket uses `GET /v2/status/{id}` for status and reply, `
 
 ### Check progress
 
-To scan the worker list in a small terminal, use the TUI's [compact view](reference.md#compact-view). Select the worker before returning to chat to read the full task or use the draft.
+Press **Alt+V** or click **compact** to scan the worker list in a small terminal. Use the row numbers and available task labels to distinguish workers with the same name. Select the worker to see its task preview when space permits, then press **Alt+V** again or click **chat** to read the full task or use the draft. See [compact view](reference.md#compact-view).
 
 A foreground tool with no observable progress for the stall interval gets a **Check progress** hint. The interval starts at tool launch and restarts after new output or the end of a blocking approval, question or heavy-slot wait. Status checks and heartbeats do not clear it. A quiet tool can still be working. Some adapters report output only on completion. A question in free text never triggers an automatic answer, approval, cancellation or retry.
 

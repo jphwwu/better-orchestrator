@@ -110,7 +110,9 @@ Branch and file counts follow the activity if there is room. For example, `⎇ w
 
 #### Compact view
 
-Press **Alt+V** or click **compact** in the main footer to give the worker list the full terminal width. On macOS, **⌥V** works when the terminal sends Option as Meta. Use ↑/↓, PgUp/PgDn or the mouse to move through the list. A wide, tall terminal shows one line from the selected worker's active task, next queued task or, if neither exists, latest request below the list. Select a worker and press **Alt+V** or click **chat** to read the full task and history and use the message input. The draft stays with its worker. An unchanged selection keeps its history position and focus.
+Press **Alt+V** or click **compact** in the main footer to give the worker list the full terminal width. On macOS, **⌥V** works when the terminal sends Option as Meta. Use ↑/↓, PgUp/PgDn or the mouse to move through the list. Workers with the same short name receive separate numbers, including across sessions. Their rows also show a short task label from a restricted vocabulary when available and when it fits.
+
+The preview below the list shows one line from the selected worker's active task, next queued task or latest request, in that order. At 80 × 24 it uses spare rows when the full list and its controls fit. In a smaller terminal, the worker list and navigation take priority. A worker without task text shows **Task unavailable** in the preview. Select a worker and press **Alt+V** or click **chat** to read the full task and history and use the message input. The draft stays with its worker. An unchanged selection keeps its history position and focus.
 
 The compact layout applies to this terminal window. The [grouping controls](worker-grouping.md), Inbox and repository scope work independently. Closing the Inbox returns to the chosen main layout. In compact view, **?** opens key help and **F10** opens worktree changes. **F3** opens a pending decision or brings an unread result into chat. Typing and the message delivery keys leave the draft alone until you open chat or the Inbox.
 

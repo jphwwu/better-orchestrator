@@ -62,17 +62,48 @@ func TestCompactUsesFullWidthAndShowsSixWorkers(t *testing.T) {
 					}
 				}
 			}
-			if size[0] == 120 {
-				_, y := find(t, m, "Original task for Agent-0-0")
-				if y <= g.workers.y+g.workers.h-1 {
-					t.Fatalf("task preview row %d overlaps the workers at %+v", y, g.workers)
-				}
+			_, y := find(t, m, "Original task for Agent-0-0")
+			if y != g.preview.y+1 || y < g.workers.y+g.workers.h {
+				t.Fatalf("task preview row %d overlaps the workers at %+v", y, g.workers)
 			}
+			find(t, m, "F2 group")
 			if strings.Contains(strings.Join(lines, "\n"), "Message this worker") {
 				t.Fatal("composer is visible in the compact layout")
 			}
 		})
 	}
+}
+
+func TestCompactDistinguishesTheSameWorkerIDAcrossSessions(t *testing.T) {
+	tabs := conversationTabs()
+	for i := range tabs[:2] {
+		tabs[i].data.Workers[0].Name = "Tempo"
+	}
+	shared := &tabs[0].data
+	shared.Workers[0].ListActivity = &core.TUIWorkerActivity{RequestID: "request-1", Task: "Review runtime"}
+	request := shared.Requests["request-1"]
+	request.Task = "Review runtime in the profile."
+	shared.Requests["request-1"] = request
+
+	private := &tabs[1].data
+	private.Workers[0].ListActivity = &core.TUIWorkerActivity{RequestID: "request-1"}
+	delete(private.Requests, "request-1")
+
+	m := newTerminalModel(t.Context())
+	m.width, m.height = 80, 24
+	m = deliver(m, discoveryMessage{sessions: tabs})
+	m, _ = keyOf(m, compactKey())
+	find(t, m, "#2 Tempo · Review runtime")
+	find(t, m, "Review runtime in the profile.")
+	x, y := find(t, m, "#1 Tempo")
+	m = click(m, x, y)
+	if m.current != tabs[1].info.ID || selectedID(m) != "worker-1" {
+		t.Fatal("click did not select Tempo in the other session")
+	}
+	find(t, m, "Task unavailable")
+	assertAbsent(t, m, "Review runtime in the profile.")
+	find(t, m, "#2 Tempo · Review runtime")
+	find(t, m, "#1 Tempo")
 }
 
 func TestCompactRoundTripKeepsChatStateAndMouseSelectsWorker(t *testing.T) {
