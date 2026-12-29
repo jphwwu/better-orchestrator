@@ -473,6 +473,8 @@ At most heavy_command_limit heavy commands run at a time on the whole machine: 2
 
 ### Answer workers' questions
 
+The F4 question dialog shows the worker name and the restricted task label when the service supplies one for that exact request. It also shows the session label when available and the session, request and question IDs of the open form. The target stays above the scrolling prompt. Short windows give the prompt and answer priority over the IDs. Use the IDs to tell forms apart when names or question text match. If the question ends while the form is open, it closes with a notice. Open the next question explicitly to answer it.
+
 `list` and `list_workers` show pending_question next to the worker's awaiting answer state. The summary uses one line of up to 120 characters and counts additional prompts. `status` and `request_status` show each question's ID and prompts, including their IDs, headers, question text, option labels and values, and whether prompts accept multiple values, an optional answer, free text, or a number. The compact response keeps pending questions when it cuts other details and marks any question text it had to shorten.
 
 A JSON `wait REQUEST_ID`, `wait --any` or MCP `wait_for_reply` returns with awaiting_answer set to true and the questions you have not confirmed. Each pending question comes back on every wait until you pass the result's ack_id (or the bundle ID) with `--ack` or MCP ack; a confirmed question that is still unanswered does not wake a wait again. Answer it, then wait again for the reply or the next question. The finished reply remains available for delivery. Private MCP sessions can wait for and answer their workers' questions.

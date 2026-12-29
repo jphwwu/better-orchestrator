@@ -183,7 +183,7 @@ type model struct {
 	selectionLost      bool
 
 	question         *questionReview
-	questionDrafts   map[questionDraftKey]*questionReview
+	questionDrafts   map[questionTarget]*questionReview
 	focusedResult    string
 	readResults      map[string]bool
 	readingResults   map[string]bool
@@ -1356,7 +1356,7 @@ func (m model) renderFrame() string {
 	case m.decisionInspection.view == decisionDiff:
 		body = s.box(m.decisionTitle("Worktree changes", g.body.w), m.visibleWorktreeChanges(g.body), g.body.w, g.body.h, true)
 	case m.question != nil:
-		body = s.box(m.decisionTitle("Worker question", g.body.w), m.questionBody(), g.body.w, g.body.h, true)
+		body = s.box(m.questionTitle(g.body.w), m.questionBody(), g.body.w, g.body.h, true)
 	case m.review != nil:
 		body = s.box(m.decisionTitle("Review approval", g.body.w), m.visible(m.reviewLines(), m.review.offset), g.body.w, g.body.h, true)
 	case m.discoverErr != nil:

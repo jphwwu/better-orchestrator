@@ -87,10 +87,14 @@ func (m model) decisionTarget() (workerID, requestID string) {
 }
 
 func (m model) decisionTitle(label string, width int) string {
+	room := boxTitleRoom(width) - len(label) - 3
+	if m.question != nil {
+		return label + " · " + fitWorkerName(m.question.workerName, room)
+	}
 	workerID, _ := m.decisionTarget()
 	for _, worker := range m.data.Workers {
 		if worker.ID == workerID {
-			return label + " · " + fitWorkerName(worker.DisplayName(), boxTitleRoom(width)-len(label)-3)
+			return label + " · " + fitWorkerName(worker.DisplayName(), room)
 		}
 	}
 	return label
@@ -210,7 +214,8 @@ func (m model) hasDecisionNavigationRow() bool {
 		return false
 	}
 	if m.question != nil {
-		return m.question.question.State == "pending" && !m.question.submitting
+		// A second footer row needs room for the header and three frame rows.
+		return m.height > 5 && m.question.question.State == "pending" && !m.question.submitting
 	}
 	return m.review != nil && !m.review.submitting
 }
