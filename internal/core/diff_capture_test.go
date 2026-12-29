@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -141,14 +142,54 @@ func TestWorkerDoesNotStartAfterHEADMoved(t *testing.T) {
 }
 
 func TestCanceledStartStopsTheDiffCapture(t *testing.T) {
-	calls := interceptGit(t, `case "$*" in *"config --name-only"*) echo x >> "$CALLS"; exec sleep 30 ;; esac`)
+	const firstEntry = "x\n"
+	// Only the first call may create the log and wait for permission to write.
+	calls := interceptGit(t, `case "$*" in *"config --name-only"*)
+	if ! (set -C; : > "$CALLS") 2>/dev/null; then
+		printf 'unexpected call\n' >> "$CALLS"
+		exit 1
+	fi
+	read -r release < "$CALLS.release" || exit 1
+	printf 'x\n' >> "$CALLS"
+	exec sleep 30
+esac`)
+	gate := calls + ".release"
+	if err := syscall.Mkfifo(gate, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Hold both ends so opening the gate does not have to wait for Git.
+	release, err := os.OpenFile(gate, os.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = release.Close() })
+
 	service, _, receipt := startDiffReview(t, startupTestBackend{})
+	released := false
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(calls); err == nil {
+		made, err := os.ReadFile(calls)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		log := string(made)
+		if released && log == firstEntry {
 			break
 		}
+		if log != "" && (!released || !strings.HasPrefix(firstEntry, log)) {
+			t.Fatalf("Git calls = %q, want only the first entry after releasing the log", made)
+		}
+		if err == nil && !released {
+			status, err := service.Status(receipt.RequestID)
+			if err != nil || status.finished() {
+				t.Fatalf("request with an empty Git log = %+v, %v, want the start still pending", status, err)
+			}
+			if _, err := release.WriteString("write entry\n"); err != nil {
+				t.Fatal(err)
+			}
+			released = true
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("the capture did not begin")
+			t.Fatal("the capture did not log its first Git call")
 		}
 	}
 
@@ -160,7 +201,7 @@ func TestCanceledStartStopsTheDiffCapture(t *testing.T) {
 	if err != nil || result.Status != canceled {
 		t.Fatalf("request = %+v, %v, want canceled", result, err)
 	}
-	if made, err := os.ReadFile(calls); err != nil || string(made) != "x\n" {
+	if made, err := os.ReadFile(calls); err != nil || string(made) != firstEntry {
 		t.Errorf("Git calls = %q, %v, want no second attempt", made, err)
 	}
 }
