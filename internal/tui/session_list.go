@@ -195,7 +195,7 @@ func (m model) linkedConversation(agent local.ClaudeSubagent) (workerSectionKey,
 
 // A disappearing service may come back with the same session and worker
 // IDs. Its old selection, confirmations and folds cannot follow it there.
-func (m *model) forgetDeparted(tabs []sessionTab) {
+func (m *model) forgetDeparted(tabs []sessionTab, ended map[serviceIdentity]bool) {
 	oldTabs := m.allTabs
 	if oldTabs == nil && m.client != nil {
 		oldTabs = m.sessions
@@ -226,6 +226,20 @@ func (m *model) forgetDeparted(tabs []sessionTab) {
 			}
 		}
 	}
+
+	// The unfiltered inventory can prove replacement. An omitted or
+	// unresponsive tab, including a hook-only stand-in, leaves drafts parked.
+	for _, tab := range tabs {
+		if saved, ok := m.otherMessages[tab.info.ID]; ok && tab.socket != (local.SocketIdentity{}) &&
+			saved.service.stateDir == tab.info.StateDir && saved.service.socket != tab.socket {
+			delete(m.otherMessages, tab.info.ID)
+		}
+	}
+	for service := range ended {
+		if m.otherMessages[service.sessionID].service == service {
+			delete(m.otherMessages, service.sessionID)
+		}
+	}
 }
 
 func (m model) currentService() serviceIdentity {
@@ -238,7 +252,7 @@ func (m model) currentService() serviceIdentity {
 // new workers and pending decisions without polling every conversation.
 func (m model) discoveryView(ctx context.Context, tab sessionTab, previous local.SnapshotView) (local.SnapshotView, error) {
 	if previous.Legacy() {
-		if tab.identity() == m.currentService() && m.liveView != nil {
+		if tab.identity() == m.currentService() && m.liveView != nil && m.err == nil {
 			return *m.liveView, nil
 		}
 		list, err := tab.client.List(ctx, true)

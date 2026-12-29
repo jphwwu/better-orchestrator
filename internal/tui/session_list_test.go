@@ -456,15 +456,25 @@ func TestConversationReconnectRequiresExplicitSelection(t *testing.T) {
 		m = typeText(m, draftText)
 		find(t, m, draftText)
 		old := m.currentService()
+		next, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m = next.(model)
+		submission := m.drafts[m.data.Workers[m.selected].ID].submission
+		if submit == nil || submission == nil {
+			t.Fatal("no pending submission to the original listener")
+		}
 		if err := os.Rename(filepath.Join(root, "tui.sock"), filepath.Join(root, worker.ID+".sock")); err != nil {
 			t.Fatal(err)
+		}
+		m = deliver(m, m.discover())
+		if saved := m.otherMessages[old.sessionID]; saved.service != old {
+			t.Fatal("discovery discarded the original state before confirming replacement")
 		}
 		restarted := tab
 		restarted.data.Workers = []core.Worker{worker}
 		probe := serveConversationProbe(t, root, restarted, false)
 		discover()
-		if m.currentService() == old {
-			t.Fatal("the new listener inherited its predecessor's identity")
+		if m.currentService() == old || len(m.otherMessages) != 0 {
+			t.Fatal("discovery kept the replaced listener's identity or parked state")
 		}
 		m = deliver(m, attentionMessage{service: m.currentService(), sessionID: m.current,
 			event: core.WorkerAttention{Kind: core.AttentionApproval, WorkerID: worker.ID}})
@@ -488,6 +498,11 @@ func TestConversationReconnectRequiresExplicitSelection(t *testing.T) {
 		// draft or cancellation with the same worker ID.
 		m = typeText(m, "replacement")
 		m.cancellations[worker.ID] = cancellation{}
+		next, late := m.Update(submittedMessage{submission: submission, receipt: core.Receipt{WorkerID: submission.input.WorkerID, RequestID: "accepted"}})
+		m = next.(model)
+		if late != nil {
+			t.Fatal("late submission scheduled another action")
+		}
 		m = deliver(m, canceledMessage{sessionID: m.current, service: old, workerID: worker.ID})
 		m = deliver(m, workerClosedMessage{sessionID: m.current, service: old, workerID: worker.ID})
 		if _, ok := m.cancellations[worker.ID]; !ok || string(m.drafts[worker.ID].text) != "replacement" {

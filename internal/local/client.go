@@ -95,6 +95,29 @@ func DiscoveredClient(session SessionInfo) (*Client, SocketIdentity, error) {
 	return client, identity, nil
 }
 
+// SocketProcess is the birth identity recorded for a discovered user socket.
+// A zero value means the registration could not be tied to that socket.
+type SocketProcess struct {
+	owner socketOwner
+}
+
+// DiscoveredSocketProcess reads the existing registration for this listener.
+// A stale, missing or unreadable registration is no evidence about it.
+func DiscoveredSocketProcess(session SessionInfo, socket SocketIdentity) SocketProcess {
+	owner, err := readSocketOwner(filepath.Join(session.StateDir, "."+string(user)+".socket-owner"))
+	if err != nil || owner.Boot == "" || owner.Process.PID <= 1 || owner.Process.Started <= 0 ||
+		owner.Device != socket.device || owner.Inode != socket.inode || !owner.Modified.Equal(socket.modified) {
+		return SocketProcess{}
+	}
+	return SocketProcess{owner: owner}
+}
+
+// Ended reports whether the registered process is known to have ended, even
+// if the service removed its socket and registration during shutdown.
+func (p SocketProcess) Ended() bool {
+	return p != (SocketProcess{}) && checkFormerSocketOwner(p.owner) == nil
+}
+
 func clientForSocket(dir string, actor role, expected SocketIdentity) *Client {
 	path := socketPath(dir, actor)
 	transport := &http.Transport{

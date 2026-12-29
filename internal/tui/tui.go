@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	stdmaps "maps"
 	"os"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ const (
 // that belong to it. The shared tab shows subagents without a service too.
 type sessionTab struct {
 	socket     local.SocketIdentity
+	process    local.SocketProcess
 	info       local.SessionInfo
 	client     *local.Client
 	workers    int
@@ -217,6 +219,7 @@ type sessionSelection struct {
 
 type discoveryMessage struct {
 	sessions   []sessionTab
+	ended      map[serviceIdentity]bool
 	err        error
 	incomplete bool
 }
@@ -280,7 +283,14 @@ func (m model) Init() tea.Cmd {
 		return nil
 	}
 
-	return tea.Batch(m.discover, m.attention.listen())
+	return tea.Batch(m.discoverCommand(), m.attention.listen())
+}
+
+func (m model) discoverCommand() tea.Cmd {
+	// The command reads the saved service identities while Update can switch
+	// tabs. The drafts and actions themselves stay on the update loop.
+	m.otherMessages = stdmaps.Clone(m.otherMessages)
+	return m.discover
 }
 
 func (m model) discover() tea.Msg {
@@ -306,12 +316,16 @@ func (m model) discover() tea.Msg {
 			for _, old := range m.allTabs {
 				if old.identity() == tabs[index].identity() && old.view != nil {
 					previous = *old.view
+					tabs[index].process = old.process
 					break
 				}
 			}
 			view, err := m.discoveryView(ctx, tabs[index], previous)
 			if err != nil {
 				return
+			}
+			if tabs[index].process == (local.SocketProcess{}) {
+				tabs[index].process = local.DiscoveredSocketProcess(info, socket)
 			}
 			alive[index] = true
 			tabs[index].view = &view
@@ -352,6 +366,7 @@ func (m model) discover() tea.Msg {
 	}
 	return discoveryMessage{
 		sessions:   withClaudeSubagents(live, native, now, lifetime),
+		ended:      m.endedMessageServices(live),
 		incomplete: rejected > 0 || len(live) < len(infos),
 	}
 }
@@ -419,7 +434,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.discoverErr = msg.err
 		m.discoverIncomplete = msg.incomplete
 		if msg.err == nil {
-			m.forgetDeparted(msg.sessions)
+			m.forgetDeparted(msg.sessions, msg.ended)
 			for _, tab := range msg.sessions {
 				for _, old := range m.sessions {
 					if old.identity() == tab.identity() {
@@ -437,7 +452,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(next, recount)
 	case discoverMessage:
 		m.loadSettings()
-		return m, m.discover
+		return m, m.discoverCommand()
 	case snapshotMessage:
 		return m.updateLiveSnapshot(msg)
 	case changeCountMessage:
@@ -670,6 +685,7 @@ func (m *model) applySnapshot(data core.Snapshot) {
 func (m *model) updateSessions(tabs []sessionTab) {
 	m.sessions = tabs
 	if tab, ok := m.currentTab(); ok {
+		m.observeMessageService(tab)
 		if (m.client == nil) != (tab.client == nil) {
 			m.clearConversationChecks()
 			m.client, m.err, m.liveView = tab.client, nil, tab.view
