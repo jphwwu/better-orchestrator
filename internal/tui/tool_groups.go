@@ -281,11 +281,11 @@ func (m model) groupLines(key toolGroupKey, request core.Request, group core.Too
 
 	expanded := m.expandedGroups[key]
 	var diagnostic core.StepFailure
-	if expanded {
+	if expanded || group.TestDiagnostic != nil {
 		diagnostic, _ = request.StepDiagnostic(group)
 	}
 	call := group.Call
-	if diagnostic.TestStart != "" {
+	if diagnostic.HidesInvocation() {
 		call = diagnostic.Command
 	}
 	toggle := "▸"
@@ -319,12 +319,13 @@ func (m model) groupLines(key toolGroupKey, request core.Request, group core.Too
 	}
 
 	outputLoading := m.archive == nil && m.liveView != nil && !m.liveView.HasOutput(group.TUIKey(key.requestID))
-	if outputLoading {
-		add("Loading output…", s.muted)
-	} else if diagnostic.TestStart == "" {
-		if group.Output == "" {
+	if !diagnostic.HidesInvocation() {
+		switch {
+		case outputLoading:
+			add("Loading output…", s.muted)
+		case group.Output == "":
 			add("No output", s.muted)
-		} else {
+		default:
 			add("Output", s.bold)
 			add(strings.TrimSuffix(clean(group.Output), "\n"), s.code)
 		}
@@ -338,14 +339,14 @@ func (m model) groupLines(key toolGroupKey, request core.Request, group core.Too
 		result += ": " + clean(group.OutcomeReason)
 	}
 	add(result, lipgloss.NewStyle().Foreground(s.statusColor(statusName)))
-	if !outputLoading {
+	if !outputLoading || group.TestDiagnostic != nil {
 		if diagnostic.SandboxEvidence != "" {
 			evidence := diagnostic.SandboxEvidence.Label()
-			if group.Kind == "exec" && diagnostic.ExitCode == nil {
+			if (group.Kind == "exec" || group.Kind == "bash") && diagnostic.ExitCode == nil {
 				evidence += " · exit code unknown"
 			}
 			add(evidence, s.bold)
-			if diagnostic.TestStart != "" || diagnostic.Reason != group.OutcomeReason && !strings.Contains(group.Output, diagnostic.Reason) {
+			if diagnostic.HidesInvocation() || diagnostic.Reason != group.OutcomeReason && !strings.Contains(group.Output, diagnostic.Reason) {
 				add(clean(diagnostic.Reason), s.text)
 			}
 			add(diagnostic.NextCheck, s.muted)

@@ -181,10 +181,7 @@ func (t TestEvidence) MatchRevision(current RequestRevision) string {
 func (r Request) LatestTest() *TestEvidence {
 	for i := len(r.ToolGroups) - 1; i >= 0; i-- {
 		g := r.ToolGroups[i]
-		cmd := shellCommand(g.Kind, g.Call)
-		if g.FullCommand != "" {
-			cmd = g.FullCommand
-		}
+		cmd := g.shellCommand()
 		invocation := identifyTestCommand(cmd)
 		if !invocation.identified {
 			continue
@@ -196,16 +193,23 @@ func (r Request) LatestTest() *TestEvidence {
 			test.RequestStartedAt = r.StartedAt
 		}
 
+		diagnostic, _ := r.StepDiagnostic(g)
+		if diagnostic.HidesInvocation() {
+			test.Command = diagnostic.Command
+			if !invocation.canVerifyCheckout {
+				test.Revision = RequestRevision{}
+			}
+		}
+		if diagnostic.TestStart != "" {
+			test.Revision = RequestRevision{}
+			test.StartedAt, test.RequestStartedAt = time.Time{}, r.StartedAt
+			return test
+		}
 		if invocation.standalone && !g.Background && g.ExitCode != nil && (g.Status == completed || g.Status == failed) {
 			if *g.ExitCode == 0 && g.Status == completed {
 				test.ExitCode = g.ExitCode
 				test.Result = "passed"
 			} else if *g.ExitCode != 0 {
-				_, evidence := failureOutput(g.Output)
-				if *g.ExitCode == 125 || evidence == SandboxReported {
-					test.Revision = RequestRevision{}
-					return test
-				}
 				test.ExitCode = g.ExitCode
 				test.Result = "failed"
 			}

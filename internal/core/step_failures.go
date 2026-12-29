@@ -65,11 +65,20 @@ type StepFailure struct {
 	TestCheck       string          `json:"test_check,omitempty"`
 }
 
+// HidesInvocation reports when a diagnostic uses a safe label instead of
+// the recorded command and output.
+func (failure StepFailure) HidesInvocation() bool {
+	return failure.TestCheck != "" || failure.Reason == queueWriteReason
+}
+
 // StepDiagnostic returns a diagnostic for a failed, explicitly refused or
 // unfinished command, or a failed tool. counted says whether it contributes
 // to the legacy ordinary_failed_steps or sandbox_failures count.
 func (r Request) StepDiagnostic(group ToolGroup) (diagnostic StepFailure, counted bool) {
 	group.Outcome, group.OutcomeReason = r.resolveOutcome(group)
+	if group.TestDiagnostic != nil {
+		return *group.TestDiagnostic, group.shellFailed()
+	}
 	reason, evidence, counted := r.stepFailureEvidence(group)
 	if evidence == "" {
 		return StepFailure{}, false
@@ -82,16 +91,17 @@ func (r Request) StepDiagnostic(group ToolGroup) (diagnostic StepFailure, counte
 		SandboxEvidence: evidence,
 		NextCheck:       evidence.nextCheck(),
 	}
-	failure.TestCheck, failure.TestStart = testStartDiagnosis(group, evidence)
+	describeTestStart(group, &failure)
+	if failure.HidesInvocation() {
+		failure.Command = cmp.Or(failure.TestCheck, "queue invocation")
+	}
 	switch failure.TestStart {
 	case TestStartBlocked:
-		failure.Command = failure.TestCheck
 		failure.Reason = failure.TestCheck + " did not start. " + queueWriteReason
 		failure.SandboxEvidence = SandboxReported
 		failure.LikelySandbox = counted
 		failure.NextCheck = "Review the invocation and checkout, then run the test via the approved host queue."
 	case TestStartUnknown:
-		failure.Command = failure.TestCheck
 		failure.Reason = "Whether " + failure.TestCheck + " started is unknown."
 		failure.NextCheck = "Review the recorded step locally for evidence of test start before retrying."
 	}
@@ -122,7 +132,7 @@ func failureLine(line string) string {
 
 func (r Request) stepFailureEvidence(group ToolGroup) (reason string, evidence SandboxEvidence, counted bool) {
 	switch {
-	case group.Outcome == OutcomeFailed, group.Kind != "exec" && group.Status == failed:
+	case group.shellFailed(), group.Kind != "exec" && group.Status == failed:
 		reason, evidence = failureOutput(group.Output)
 		return reason, evidence, true
 	case group.Outcome.NotRun():
@@ -155,7 +165,7 @@ func (r Request) stepFailureEvidence(group ToolGroup) (reason string, evidence S
 				return group.OutcomeReason, SandboxConfirmed, false
 			}
 		}
-	case group.Kind == "exec" && RequestFinished(r.Status) &&
+	case (group.Kind == "exec" || group.Kind == "bash") && RequestFinished(r.Status) &&
 		(group.Status == toolRunning || group.Status == canceled || group.Status == interrupted):
 		return "No final command result was reported.", SandboxUnknown, false
 	}

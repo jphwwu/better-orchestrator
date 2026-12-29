@@ -104,3 +104,23 @@ func TestTUIRequestSummaryCarriesCheckStatusOnly(t *testing.T) {
 		t.Fatalf("check: %+v", summary.Check)
 	}
 }
+
+func TestTUIKeepsUncertainTestStartWithoutLoadingToolOutput(t *testing.T) {
+	f := newBundleFixture(t, "request_1")
+	request := &f.requests["request_1"].request
+	code := 1
+	request.ToolGroups = []ToolGroup{{
+		Kind: "exec", Call: "go test /privat/modul", Status: failed, ExitCode: &code, Output: "Operation not permitted",
+	}}
+	view := f.TUISnapshot(TUISnapshotQuery{WorkerID: request.WorkerID})
+	detail := view.Details[request.RequestID].Request
+	if len(detail.ToolGroups) != 1 || detail.ToolGroups[0].Output != "" || len(view.Outputs) != 0 {
+		t.Fatalf("TUI loaded unexpected tool output: %+v", view)
+	}
+	test := detail.LatestTest()
+	diagnostic, _ := detail.StepDiagnostic(detail.ToolGroups[0])
+	if test == nil || test.Command != "go test" || test.Result != "unavailable" ||
+		diagnostic.TestStart != TestStartUnknown || request.ToolGroups[0].Output != "Operation not permitted" {
+		t.Fatalf("folded test evidence = %+v, diagnostic = %+v", test, diagnostic)
+	}
+}

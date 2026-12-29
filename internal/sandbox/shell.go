@@ -13,8 +13,8 @@ func LiteralCommandWords(command string) ([]string, bool) {
 }
 
 // LiteralCommandSequence returns the words of commands joined by && or a
-// statement separator, optionally inside a shell invocation. Pipelines and
-// alternatives do not identify which command's failure ended the sequence.
+// statement separator, optionally inside a shell invocation. It omits the
+// redirections accepted by parseShell. Pipelines and alternatives are ambiguous.
 func LiteralCommandSequence(command string) [][]string {
 	segments, ok := parseShell(unwrapShell(command))
 	if !ok {
@@ -22,7 +22,7 @@ func LiteralCommandSequence(command string) [][]string {
 	}
 	commands := make([][]string, 0, len(segments))
 	for _, part := range segments {
-		if part.redirected || part.next != "" && part.next != "&&" && part.next != ";" {
+		if part.next != "" && part.next != "&&" && part.next != ";" {
 			return nil
 		}
 		commands = append(commands, part.words)
