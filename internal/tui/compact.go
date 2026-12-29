@@ -34,6 +34,12 @@ func (m model) compactTaskPreview(area rect) []string {
 }
 
 func (m model) compactPreviewRequest(worker core.Worker) core.Request {
+	if row := worker.ListActivity; row != nil && row.RequestID != "" {
+		if request, ok := m.historyRequest(worker.ID, row.RequestID); ok {
+			return request
+		}
+		return core.Request{}
+	}
 	switch worker.Status {
 	case "working", "awaiting approval", "awaiting answer", "canceling":
 		// The latest request can be a follow-up queued behind the active one.
@@ -42,6 +48,11 @@ func (m model) compactPreviewRequest(worker core.Worker) core.Request {
 			if request.Status == "working" || request.Status == "canceling" {
 				return request
 			}
+		}
+	}
+	for _, id := range worker.RequestIDs {
+		if request, ok := m.historyRequest(worker.ID, id); ok && request.Status == "queued" {
+			return request
 		}
 	}
 

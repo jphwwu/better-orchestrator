@@ -1083,6 +1083,9 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.compactShown() {
+		if _, historyAction := sectionActions[action]; historyAction {
+			return m, nil
+		}
 		switch action {
 		case "send", "send-now", "interrupt-send", "group-prev", "group-next", "toggle-group", "toggle-raw":
 			return m, nil

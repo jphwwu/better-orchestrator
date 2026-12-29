@@ -44,9 +44,7 @@ func (m model) historyLines(width int) historyView {
 		raw: m.rawConversations[worker], focus: m.focusedGroups[worker], checkDiffers: m.conversationCheckDiffers(selected),
 		compact: m.compactConversation(), focusedResult: m.focusedResult,
 	}
-	if key.compact {
-		key.height = m.historyHeight()
-	}
+	key.height = m.historyHeight()
 	if cache.key == key && stdmaps.Equal(cache.expanded, m.expandedGroups) &&
 		stdmaps.Equal(cache.refuted, m.expandedRefuted) && stdmaps.Equal(cache.read, m.readResults) &&
 		stdmaps.Equal(cache.sections, m.historySections) {

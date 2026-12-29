@@ -162,6 +162,31 @@ func TestWorkerOverviewCountsTheOwnerOfNativeAndManagedAgentsOnce(t *testing.T) 
 	}
 }
 
+func TestPrivateAgentRowsPreserveTaskAndEffort(t *testing.T) {
+	m := workerActivityModel(80, 24)
+	m.sessions[0].info.Shared = false
+	w := &m.data.Workers[0]
+	w.Runtime = core.RuntimeClaudeCode
+	w.ModelSettings = codex.ModelSettings{Model: "sonnet-5.6", Effort: "high"}
+	g := m.geometry()
+	width := g.workers.w - 4
+	text := ansi.Strip(strings.Join(m.workerList(width, g), "\n"))
+	for _, part := range []string{"Save offline", "5.6 H", "Review", "Fix keys"} {
+		if !strings.Contains(text, part) {
+			t.Fatalf("missing %q in private sidebar:\n%s", part, text)
+		}
+	}
+}
+
+func TestSilentNativeAgentDoesNotCountAsRunning(t *testing.T) {
+	m := workerActivityModel(120, 32)
+	before := m.workerOverview()
+	m.sessions[0].subagents = []local.ClaudeSubagent{{ID: "quiet", ConversationID: m.data.Workers[0].OwnerID, LastEventAt: m.now().Add(-staleSubagentAfter - time.Second)}}
+	if got := m.workerOverview(); !got.partial || got.active != before.active || got.agents != before.agents+1 {
+		t.Fatalf("unknown native activity: %+v", got)
+	}
+}
+
 func TestWorkerOverviewDoesNotGiveAllClearForPartialData(t *testing.T) {
 	m := workerActivityModel(80, 24)
 	want := workerOverviewCounts{sessions: 3, agents: 6, active: 3, quiet: 1, questions: 1, coordinator: 1, failedChecks: 1}

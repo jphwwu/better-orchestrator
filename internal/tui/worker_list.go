@@ -253,7 +253,8 @@ func (m model) workerListEntries(g geometry) []workerListEntry {
 	workerRows := g.workerRows()
 	headingRows := min(1, available-1)
 	nativeRows := min(nativeEntryRows, available-headingRows)
-	if m.showsSectionHeaders() || (len(m.claudeSubagents()) > 0 && available < workerRows+headingRows+nativeRows) {
+	if m.showsSectionHeaders() || m.workerGrouping() == local.GroupByConversation && m.hasWorkerOverview() ||
+		(len(m.claudeSubagents()) > 0 && available < workerRows+headingRows+nativeRows) {
 		workerRows = workerEntryRows
 	}
 

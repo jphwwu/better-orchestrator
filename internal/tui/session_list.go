@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
 )
 
@@ -54,7 +55,11 @@ func (m model) conversationItems() []workerListItem {
 		for _, tab := range m.sessions {
 			list := m.listModel(tab)
 			sections := list.workerSections()
-			if tab.info.ID != m.current && tab.view != nil && tab.view.Legacy() {
+			if tab.info.ID == m.current && m.err != nil {
+				for i := range sections {
+					sections[i].source = "offline"
+				}
+			} else if tab.info.ID != m.current && tab.view != nil && tab.view.Legacy() {
 				for i := range sections {
 					sections[i].cached = true
 				}
@@ -229,18 +234,36 @@ func (m model) currentService() serviceIdentity {
 }
 
 // Older services ignore the view parameter and send every conversation.
-// Keep their last snapshot during discovery, probing only for liveness.
-// Selecting a tab refreshes it through the ordinary active polling path.
+// Compare the small worker list first so inactive legacy tabs can discover
+// new workers and pending decisions without polling every conversation.
 func (m model) discoveryView(ctx context.Context, tab sessionTab, previous local.SnapshotView) (local.SnapshotView, error) {
 	if previous.Legacy() {
-		if _, err := tab.client.ServiceIdentity(ctx); err != nil && err != local.ErrServiceBuildUnsupported {
-			return local.SnapshotView{}, err
-		}
 		if tab.identity() == m.currentService() && m.liveView != nil {
 			return *m.liveView, nil
 		}
-		return previous, nil
+		list, err := tab.client.List(ctx, true)
+		if err != nil {
+			return local.SnapshotView{}, err
+		}
+		if !legacySelectionChanged(previous.Data, list.Workers) {
+			return previous, nil
+		}
 	}
 	view, _, err := tab.client.RefreshSnapshot(ctx, previous, "", nil)
 	return view, err
+}
+
+func legacySelectionChanged(previous core.Snapshot, workers []core.Worker) bool {
+	if len(previous.Workers) != len(workers) {
+		return true
+	}
+	for i, w := range workers {
+		old := previous.Workers[i]
+		if old.ID != w.ID || old.Status != w.Status || old.Name != w.Name ||
+			old.OwnerLabel != w.OwnerLabel || old.LatestRequestID != w.LatestRequestID ||
+			!slices.Equal(old.RequestIDs, w.RequestIDs) {
+			return true
+		}
+	}
+	return false
 }

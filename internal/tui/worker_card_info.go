@@ -219,6 +219,9 @@ func (m model) conversationStatus(worker core.Worker) string {
 		}
 	}
 
+	if older := info.olderFailuresText(); older != "" {
+		word += partSeparator + older
+	}
 	return info.state.styled(s) + " " + lipgloss.NewStyle().Foreground(info.color(s)).Render(word)
 }
 

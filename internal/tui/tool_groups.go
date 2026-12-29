@@ -126,6 +126,19 @@ func (m *model) toggleGroup() {
 
 	m.focusedGroups[key.workerID] = key
 
+	if key.thinking != "" {
+		for _, block := range m.data.Thinking[key.thinking] {
+			if block.Summary && !block.Message && !block.Withheld && block.ItemID == key.itemID && block.TurnID == key.turnID {
+				if m.historySections == nil {
+					m.historySections = make(map[historySectionKey]historySectionMode)
+				}
+				m.historySections[m.historyKey(key.workerID, key.thinking, historyReasoning)] = historyFull
+				m.focusedResult, m.followGroup = "", true
+				return
+			}
+		}
+	}
+
 	if m.expandedGroups[key] {
 		delete(m.expandedGroups, key)
 	} else {

@@ -52,6 +52,12 @@ func (m model) thinkingLines(key toolGroupKey, block core.ThinkingBlock, request
 
 	label := toggle + " Thinking"
 	labelWidth := max(1, width-2)
+	if block.Summary && !block.Message && !block.Withheld {
+		// Keep the event in time order, but display its text only in the
+		// reasoning section, including while it is streaming.
+		title := "Thinking · see Reasoning summary" + historyTime(block.StartedAt)
+		return []string{marker + s.muted.Render(fit("▸ "+title, labelWidth))}
+	}
 	switch {
 	case requestActive && block.FinishedAt.IsZero():
 		preview := strings.TrimRightFunc(block.Text, unicode.IsSpace)

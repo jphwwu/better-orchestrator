@@ -63,6 +63,9 @@ func (m model) conversationMetadata(worker core.Worker, width int) string {
 		role = "role unknown"
 	}
 	prefix, suffix := runtime+" · ", " · Effort "+effort+" · "+role
+	if kind := oneLine(worker.Kind); kind != "" && lipgloss.Width(prefix+model+suffix+partSeparator+kind) <= width {
+		suffix += partSeparator + kind
+	}
 	return s.muted.Render(prefix + fit(model, min(lipgloss.Width(model), max(1, width-lipgloss.Width(prefix+suffix)))) + suffix)
 }
 
@@ -171,10 +174,10 @@ func (m model) reasoningSection(view *historyView, requestID string, width int) 
 	for _, block := range m.data.Thinking[requestID] {
 		switch {
 		case block.Message:
-		case block.Summary && (strings.TrimSpace(block.Text) != "" || block.CutBytes > 0):
-			summaries = append(summaries, block)
 		case block.Withheld:
 			withheld = true
+		case block.Summary && (strings.TrimSpace(block.Text) != "" || block.CutBytes > 0):
+			summaries = append(summaries, block)
 		}
 	}
 	body := historyView{focused: -1}
@@ -284,6 +287,10 @@ func (m *model) toggleHistorySection(key historySectionKey, hasPreview bool) {
 		m.historySections = make(map[historySectionKey]historySectionMode)
 	}
 	mode := m.historySections[key]
+	if key.section == historyReply && key.request == m.focusedResult {
+		// F3 displays the full reply regardless of the previous fold state.
+		mode = historyFull
+	}
 	delete(m.focusedGroups, key.worker)
 	if mode == historyFull || mode == historyDefault && !hasPreview {
 		m.historySections[key] = historyFolded

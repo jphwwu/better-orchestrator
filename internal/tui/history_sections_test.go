@@ -38,6 +38,41 @@ func sectionConversation(width, height int) model {
 	return m
 }
 
+func TestAgentChatFoldsTheVisibleReplyAfterAttention(t *testing.T) {
+	m := sectionConversation(120, 32)
+	key := m.historyKey("w1", "r1", historyReply)
+	r := m.data.Requests["r1"]
+	r.Reply = strings.Repeat("Long answer.\n\n", 12)
+	m.data.Requests["r1"] = r
+	m.historySections = map[historySectionKey]historySectionMode{key: historyFolded}
+	m.focusedResult = "r1"
+	history := m.historyLines(68)
+	if !strings.Contains(strings.Join(history.text, "\n"), "Long answer.") {
+		t.Fatal("F3 did not reveal the reply")
+	}
+	m.toggleHistorySection(key, false)
+	if strings.Contains(strings.Join(m.historyLines(68).text, "\n"), "Long answer.") {
+		t.Fatal("one reply toggle did not fold the result shown by F3")
+	}
+}
+
+func TestAgentChatDoesNotRepeatReasoningInTheTimeline(t *testing.T) {
+	m := sectionConversation(120, 32)
+	m.historySections = map[historySectionKey]historySectionMode{m.historyKey("w1", "r1", historyTimeline): historyFull}
+	m.expandedGroups[summaryKey("w1", "r1")] = true
+	for _, mode := range []historySectionMode{historyFull, historyFolded} {
+		m.historySections[m.historyKey("w1", "r1", historyReasoning)] = mode
+		lines := strings.Join(m.historyLines(68).text, "\n")
+		want := 1
+		if mode == historyFolded {
+			want = 0
+		}
+		if strings.Count(lines, "The external ID stays stable.") != want {
+			t.Fatalf("reasoning mode %v: %s", mode, lines)
+		}
+	}
+}
+
 func TestMainConversationShowsTheFourSectionsAndComposerAtBothSizes(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {120, 32}} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {

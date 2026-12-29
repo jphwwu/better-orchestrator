@@ -80,10 +80,10 @@ func TestPendingApprovalsPreserveInputAndReturnInArrivalOrder(t *testing.T) {
 	newer := cliJSON[testReceipt](h, "start", "--repo", newerRepo, "--role", "writing", "--ask-approvals", "--task", newerTask)
 	older := cliJSON[testReceipt](h, "start", "--repo", olderRepo, "--role", "writing", "--ask-approvals", "--task", olderTask)
 	close(requestOlder)
-	terminal.expect(h.context, t, "older awaiting approval")
+	terminal.expect(h.context, t, "older Your approval")
 	olderID := requireApprovalState(h, older, "pending")
 	close(requestNewer)
-	terminal.expect(h.context, t, "newer awaiting approval")
+	terminal.expect(h.context, t, "newer Your approval")
 	newerID := requireApprovalState(h, newer, "pending")
 
 	terminal.typeKeys(t, draftSuffix)
@@ -100,8 +100,8 @@ func TestPendingApprovalsPreserveInputAndReturnInArrivalOrder(t *testing.T) {
 	terminal = openTerminal(h)
 	terminal.expect(h.context, t, initialReply)
 	terminal.expect(h.context, t, draftReply)
-	terminal.expect(h.context, t, "older awaiting approval")
-	terminal.expect(h.context, t, "newer awaiting approval")
+	terminal.expect(h.context, t, "older Your approval")
+	terminal.expect(h.context, t, "newer Your approval")
 
 	terminal.typeKeys(t, oldestApprovalKey)
 	reviewContext, cancel := context.WithTimeout(h.context, eventDeadline)
@@ -124,7 +124,7 @@ func TestPendingApprovalsPreserveInputAndReturnInArrivalOrder(t *testing.T) {
 	terminal = openTerminal(h)
 	// The denied step was the only one, so the writer ended without a commit.
 	terminal.expect(h.context, t, "older no commit")
-	terminal.expect(h.context, t, "newer awaiting approval")
+	terminal.expect(h.context, t, "newer Your approval")
 	terminal.typeKeys(t, oldestApprovalKey)
 	terminal.expect(h.context, t, "Approval "+newerID)
 	terminal.expect(h.context, t, "Allow once")

@@ -91,6 +91,42 @@ func tuiTaskLabel(task string) string {
 }
 
 func taskLabelWords(words []string) string {
+	// German task names often end with the action. Keep the same closed
+	// vocabulary rule for either word order and never copy unknown text.
+	const verbs = " ändere ändern prüfe prüfen prüft korrigiere korrigieren teste testen kürzen kürze löse lösen speichern speichere finden finde beheben behebe untersuchen untersuche aktualisieren aktualisiere vergleiche vergleichen vereinfachen dokumentieren dokumentiere "
+	const nouns = " doppelteinträge termine kalender sync-konflikte import export daten dateien test tests eingabe status verlauf tastenhilfe scorekarte handicap inbox inbox-filter versand versandkosten fehler änderungen anzeige start anmeldung auftrag prüfung rechnung "
+	const modifiers = " die den das der ein eine einen im beim und von auf doppelte offline "
+	german := make([]string, 0, len(words))
+	hasVerb, hasNoun := false, false
+	for _, w := range words {
+		w = strings.TrimSuffix(w, ".")
+		switch {
+		case w == "":
+			return ""
+		case strings.Contains(verbs, " "+w+" "):
+			hasVerb = true
+		case strings.Contains(nouns, " "+w+" "):
+			hasNoun = true
+			w = strings.ToUpper(string([]rune(w)[0])) + string([]rune(w)[1:])
+		case strings.Contains(modifiers, " "+w+" "):
+		default:
+			if hasVerb && hasNoun {
+				return strings.Join(german, " ")
+			}
+			return englishTaskLabel(words)
+		}
+		if len(german) == 0 {
+			w = strings.ToUpper(string([]rune(w)[0])) + string([]rune(w)[1:])
+		}
+		german = append(german, w)
+	}
+	if hasVerb && hasNoun {
+		return strings.Join(german, " ")
+	}
+	return englishTaskLabel(words)
+}
+
+func englishTaskLabel(words []string) string {
 	action := words[0]
 	const actions = " add analyze build check compare correct diagnose document find fix implement inspect investigate read refactor remove resolve review run save test trace update verify "
 	if !strings.Contains(actions, " "+action+" ") {

@@ -41,6 +41,22 @@ func confirmDraftForTest(t *testing.T, m model, cmd tea.Cmd) (model, tea.Cmd) {
 	return next, cmd
 }
 
+func TestComposerShowsTheActiveRequestAndDisambiguatesWorkerPrefixes(t *testing.T) {
+	m := activeMessageModel(t, 120, 32)
+	a, b := &m.data.Workers[0], &m.data.Workers[1]
+	a.ID, b.ID = "worker_ABCDEFGH1", "worker_ABCDEFGH2"
+	a.Name, b.Name = "Imports", "Imports"
+	active := m.messageRecipient(*a, 74)
+	for _, want := range []string{"ABCDEFGH1", "active r1", "Imports", "api"} {
+		if !strings.Contains(active, want) {
+			t.Fatalf("recipient %q lacks %q", active, want)
+		}
+	}
+	if !strings.Contains(m.messageRecipient(*b, 74), "ABCDEFGH2") {
+		t.Fatal("second worker has the same short ID")
+	}
+}
+
 func TestComposerStaysPinnedAndPreservesMultilinePaste(t *testing.T) {
 	m := activeMessageModel(t, 80, 24)
 	r := m.data.Requests["r1"]

@@ -14,16 +14,52 @@ func (m model) fullComposer() bool {
 	return !m.inboxShown() && !m.isNarrow() && m.height >= 18
 }
 
-func messageRecipient(w core.Worker, width int) string {
-	id := []rune(oneLine(strings.TrimPrefix(w.ID, "worker_")))
-	agent := oneLine(w.Runtime.Label())
-	prefix := "To " + string(id[:min(8, len(id))]) + " · " + agent
-	role := " · " + oneLine(w.Role)
-	context := oneLine(filepath.Base(w.Repository))
-	if model := shortModelName(w).text; model != defaultModelSetting && lipgloss.Width(prefix+" "+model+role+" · "+context) <= width {
-		prefix += " " + model
+func (m model) ambiguousWorkerName(w core.Worker) bool {
+	for _, other := range m.data.Workers {
+		if other.ID != w.ID && other.DisplayName() == w.DisplayName() {
+			return true
+		}
 	}
-	return ansi.Truncate(prefix+role+" · "+context, width, "…")
+	return false
+}
+
+func (m model) shortWorkerID(w core.Worker) string {
+	id := []rune(oneLine(strings.TrimPrefix(w.ID, "worker_")))
+	for length := min(8, len(id)); length < len(id); length++ {
+		unique := true
+		for _, other := range m.data.Workers {
+			if other.ID != w.ID && strings.HasPrefix(strings.TrimPrefix(other.ID, "worker_"), string(id[:length])) {
+				unique = false
+				break
+			}
+		}
+		if unique {
+			return string(id[:length])
+		}
+	}
+	return string(id)
+}
+
+func (m model) messageRecipient(w core.Worker, width int) string {
+	target := "To " + m.shortWorkerID(w)
+	if active, ok := m.runningRequest(w); ok && active.RequestID != w.LatestRequestID {
+		id := []rune(oneLine(strings.TrimPrefix(active.RequestID, "request_")))
+		target += " · active " + string(id[:min(len(id), 8)])
+	}
+	repo := oneLine(filepath.Base(w.Repository))
+	if name := oneLine(w.Name); name != "" && name != repo {
+		target += " · " + ansi.Truncate(name, 14, "…")
+	}
+	fields := []string{repo, oneLine(w.Runtime.Label()), oneLine(w.Role)}
+	if tab, ok := m.currentTab(); ok && tab.info.Label != "" && tab.info.Label != repo {
+		fields = append(fields, oneLine(tab.info.Label))
+	}
+	for _, field := range fields {
+		if field != "" && lipgloss.Width(target+partSeparator+field) <= width {
+			target += partSeparator + field
+		}
+	}
+	return ansi.Truncate(target, width, "…")
 }
 
 func (m model) deliveryHint(w core.Worker, width int) string {
@@ -36,6 +72,9 @@ func (m model) deliveryHint(w core.Worker, width int) string {
 		return "Check history before editing to resend"
 	}
 	if _, pending := m.cancellations[w.ID]; pending {
+		if m.drafts[w.ID].submission != nil {
+			return "Check history before sending"
+		}
 		return "Enter sends after cancellation"
 	}
 	if !knownStatus(w.Status) {
@@ -66,7 +105,7 @@ func (m model) composer(width int) string {
 	d := m.drafts[w.ID]
 	var lines []string
 	if m.fullComposer() {
-		lines = append(lines, s.accent.Render(messageRecipient(w, width)), s.muted.Render(m.deliveryHint(w, width)))
+		lines = append(lines, s.accent.Render(m.messageRecipient(w, width)), s.muted.Render(m.deliveryHint(w, width)))
 	}
 	label := s.accent.Render("› ")
 	if _, pending := m.cancellations[w.ID]; pending {

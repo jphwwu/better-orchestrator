@@ -41,6 +41,9 @@ func (m model) workerOverview() workerOverviewCounts {
 		if m.discoverErr != nil || tab.info.ID == m.current && m.err != nil {
 			continue
 		}
+		if tab.view != nil && tab.view.Legacy() && tab.info.ID != m.current {
+			counts.partial = true
+		}
 		data := tab.data
 		if tab.info.ID == m.current {
 			data = m.data
@@ -57,10 +60,11 @@ func (m model) workerOverview() workerOverviewCounts {
 				conversations[id] = true
 			}
 			counts.agents++
+			status, _ := subagentStatus(agent, m.now())
 			switch {
-			case agent.Lost:
+			case agent.Lost || status == "unknown":
 				counts.partial = true
-			case agent.FinishedAt.IsZero():
+			case status == "running":
 				counts.active++
 			}
 		}

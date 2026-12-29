@@ -116,6 +116,30 @@ func TestCompactRoundTripKeepsChatStateAndMouseSelectsWorker(t *testing.T) {
 	}
 }
 
+func TestCompactKeepsHistoryKeysOutOfTheHiddenConversation(t *testing.T) {
+	m := sectionConversation(120, 32)
+	m.compact = true
+	m.focusedResult = "r1"
+	for _, key := range "1234" {
+		m, _ = keyOf(m, tea.KeyMsg{Type: tea.KeyRunes, Alt: true, Runes: []rune{key}})
+	}
+	if len(m.historySections) != 0 || m.focusedResult != "r1" {
+		t.Fatal("compact shortcuts changed the hidden conversation")
+	}
+}
+
+func TestCompactShowsOtherServicesDuringConnectionLoss(t *testing.T) {
+	m := newTerminalModel(t.Context())
+	m.width, m.height = 80, 24
+	m = deliver(m, discoveryMessage{sessions: conversationTabs()})
+	m.compact = true
+	m.err = fmt.Errorf("offline")
+	find(t, m, "Connection lost")
+	find(t, m, "Plan2")
+	find(t, m, "offline")
+	assertAbsent(t, m, "Task preview")
+}
+
 func TestCompactPreviewTracksFollowUp(t *testing.T) {
 	m, _ := keyOf(testModel(120, 32), compactKey())
 	data := m.data
@@ -153,6 +177,11 @@ func TestCompactPreviewTracksFollowUp(t *testing.T) {
 	data.Workers[0].LatestRequestID = "r2"
 	delete(data.Requests, "r2")
 	check("Task unavailable")
+
+	first.Status, followUp.Status = "queued", "queued"
+	data.Requests["r1"], data.Requests["r2"] = first, followUp
+	data.Workers[0].Status = "queued"
+	check(first.Task)
 }
 
 func TestCompactIgnoresTextAndEveryDraftDelivery(t *testing.T) {

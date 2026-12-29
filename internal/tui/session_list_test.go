@@ -221,6 +221,7 @@ func TestConversationListKeepsExplicitFilters(t *testing.T) {
 // subscription or delivery acknowledgment reaches the unexpected counter.
 type conversationProbe struct {
 	summaries, details, unexpected atomic.Int32
+	legacyData                     atomic.Pointer[core.Snapshot]
 }
 
 func serveConversationProbe(t *testing.T, root string, tab sessionTab, legacy bool) *conversationProbe {
@@ -249,7 +250,12 @@ func serveConversationProbe(t *testing.T, root string, tab sessionTab, legacy bo
 		t.Fatal(err)
 	}
 	probe := new(conversationProbe)
+	probe.legacyData.Store(&tab.data)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if legacy && r.Method == http.MethodGet && r.URL.Path == "/workers" {
+			_ = json.NewEncoder(w).Encode(core.WorkerList{Workers: probe.legacyData.Load().Workers})
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/service" {
 			_ = json.NewEncoder(w).Encode(local.ServiceIdentity{PID: 1})
 			return
@@ -267,7 +273,7 @@ func serveConversationProbe(t *testing.T, root string, tab sessionTab, legacy bo
 			probe.summaries.Add(1)
 		}
 		if legacy {
-			_ = json.NewEncoder(w).Encode(tab.data)
+			_ = json.NewEncoder(w).Encode(probe.legacyData.Load())
 			return
 		}
 		if query.Get("since") != "" && worker == "" {
@@ -293,6 +299,45 @@ func serveConversationProbe(t *testing.T, root string, tab sessionTab, legacy bo
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return probe
+}
+
+func TestLegacyDiscoverySeesANewWorkerAndItsPendingApproval(t *testing.T) {
+	root := statetest.PrivateDir(t)
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", root)
+	tabs := conversationTabs()
+	serveConversationProbe(t, root, tabs[0], false)
+	initial := tabs[1]
+	initial.data = core.Snapshot{Workers: []core.Worker{}}
+	probe := serveConversationProbe(t, root, initial, true)
+	m := newTerminalModel(t.Context())
+	refresh := func() {
+		t.Helper()
+		next, _ := m.update(m.discover())
+		m = next.(model)
+		if m.discoverIncomplete || m.current != local.SharedSessionID {
+			t.Fatal("lost the active service")
+		}
+	}
+	refresh()
+	probe.legacyData.Store(&tabs[1].data)
+	refresh()
+	find(t, m, "Plan1")
+	if !m.workerOverview().partial {
+		t.Fatal("inactive legacy view gave a complete overview")
+	}
+	changed := tabs[1].data
+	changed.Workers = slices.Clone(changed.Workers)
+	changed.Workers[0].Status = "awaiting approval"
+	changed.Requests = map[string]core.Request{"request-1": {Status: "working", Approvals: []core.Approval{{ID: "approval", State: "pending"}}}}
+	probe.legacyData.Store(&changed)
+	refresh()
+	refresh()
+	if got := m.workerOverview().personal; got != 1 {
+		t.Fatalf("personal decisions: %d", got)
+	}
+	if got := probe.summaries.Load(); got != 3 {
+		t.Fatalf("full snapshots: %d, want initial and two transitions", got)
+	}
 }
 
 func TestConversationDiscoveryUsesSummariesForTwoReaders(t *testing.T) {

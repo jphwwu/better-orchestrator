@@ -49,11 +49,11 @@ func (m model) geometry() geometry {
 		return g
 	}
 	if g.compact {
-		if !m.discovered || m.discoverErr != nil || m.err != nil || m.current == "" || m.setupShown() {
+		if !m.discovered || m.discoverErr != nil || m.err != nil && !m.combinedConversations() || m.current == "" || m.setupShown() {
 			return g
 		}
 		g.workers = body
-		if width >= 100 && body.h >= 20 && m.hasSelectedWorker() {
+		if width >= 100 && body.h >= 20 && m.hasSelectedWorker() && m.err == nil {
 			// Leave room for six two-line workers and three section headings.
 			const previewRows = 3
 			g.workers.h -= previewRows
@@ -88,6 +88,11 @@ func (m model) geometry() geometry {
 	if m.showsSectionHeaders() {
 		side = min(72, max(32, width/3))
 	}
+	if width >= 80 && !m.flatWorkerList() && m.hasWorkerOverview() {
+		// Reserve room for a task, the version and the effort even when
+		// one private service needs no conversation headers.
+		side = min(72, max(34, width*2/5))
+	}
 
 	g.workers = rect{x: 0, y: body.y, w: side, h: body.h}
 	g.history = rect{x: side, y: body.y, w: width - side, h: body.h}
@@ -99,6 +104,10 @@ func (m model) headerStatusLines() []string {
 	width := max(1, m.width)
 
 	var notices []string
+	if m.err != nil && m.compactShown() && m.combinedConversations() {
+		notice := " Connection lost · " + oneLine(m.currentTabLabel("", "")) + " · retrying"
+		notices = append(notices, s.renderBar(nil, width, s.warning.Render(ansi.Truncate(notice, width-1, "…"))))
+	}
 	if text := historyProblemsNotice(m.data.HistoryProblems); text != "" {
 		notice := s.bar.Inherit(s.failure).Render(" " + ansi.Truncate(text, max(1, width-2), "…"))
 		notices = append(notices, s.renderBar(nil, width, notice))

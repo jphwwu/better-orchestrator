@@ -48,7 +48,7 @@ func (m model) interruptLines(width int) []string {
 		return wrapStyled("Target changed. Nothing will be sent. Esc goes back.", width, s.warning)
 	}
 	w := m.data.Workers[m.selected]
-	lines := []string{s.bold.Render(messageRecipient(w, width))}
+	lines := []string{s.bold.Render(m.messageRecipient(w, width))}
 	lines = append(lines, s.text.Render(ansi.Truncate(oneLine(w.DisplayName())+" · "+oneLine(w.ID), width, "…")))
 	lines = append(lines, wrapStyled("Stop "+oneLine(dialog.target.Active)+" and start your message ahead of queued requests?", width, s.text)...)
 	lines = append(lines, wrapStyled("The stopped request is canceled without a WIP commit, check or review. The worker may lose session context.", width, s.warning)...)

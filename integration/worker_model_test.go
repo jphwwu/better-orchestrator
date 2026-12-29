@@ -187,7 +187,7 @@ func TestWorkerModelSettingsAreVisibleInCLIAndMCPAndTUI(t *testing.T) {
 	}
 
 	terminal := openTerminal(h)
-	terminal.expect(h.context, t, "sol 6.2 · medium")
+	terminal.expect(h.context, t, "Cx ✓sol 6.2 M")
 	terminal.typeKeys(t, "\x05") // Ctrl+E opens the details behind the one-line header.
 	terminal.expect(h.context, t, "Model gpt-6.2-sol · Reasoning medium")
 	terminal.expect(h.context, t, "mock-model")
@@ -213,7 +213,7 @@ func TestTUIShowsDistinctCodexModelVersions(t *testing.T) {
 		terminal.typeKeys(t, "\x0c")
 	}
 	terminal.expectScreen(t, rows, columns, "both versions in the grouped list",
-		screenHas("Cx ✓astra 6.2 M", "Cx ✓astra 6.3 M"))
+		screenHas("Codex ✓astra 6.2 ✓medium", "Codex ✓astra 6.3 ✓medium"))
 	terminal.typeKeys(t, "\x0c")
 	terminal.expectScreen(t, rows, columns, "both versions in the MODEL column", func(screen string) bool {
 		if !strings.Contains(screen, "MODEL") {

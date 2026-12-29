@@ -41,9 +41,19 @@ func TestRuntimeThinkingAppearsInTheTUIOnly(t *testing.T) {
 			useFlatWorkerList(h)
 			receipt := cliJSON[testReceipt](h, "start", "--repo", h.repo, "--runtime", runtimeName, "--task", thinkingTask)
 			terminal := openTerminalAt(h, 35, 120)
-			terminal.expect(h.context, t, "▸ Thinking · "+thinkingFirstLine)
+			expectChunk := func(chunk string) {
+				t.Helper()
+				if runtimeName == "codex" {
+					terminal.expectScreen(t, 35, 120, "single live reasoning summary", func(screen string) bool {
+						return strings.Contains(screen, "▾ Reasoning summary") && strings.Count(screen, chunk) == 1
+					})
+				} else {
+					terminal.expect(h.context, t, "▸ Thinking · "+chunk)
+				}
+			}
+			expectChunk(thinkingFirstLine)
 			releaseThinkingFixture(h, nextThinkingChunk)
-			terminal.expect(h.context, t, "▸ Thinking · "+thinkingLatestLine)
+			expectChunk(thinkingLatestLine)
 			releaseThinkingFixture(h, finishThinkingTurn)
 
 			mcp := connectMCP(h)

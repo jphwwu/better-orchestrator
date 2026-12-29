@@ -86,6 +86,10 @@ func (m model) workerRowStatus(worker core.Worker, info cardInfo) (word string, 
 		if info.warning != "" {
 			return info.warning, time.Time{}
 		}
+		if !info.completedAfterFailure && worker.Role == writingRole && !worker.Commit.NoCommit() &&
+			request.Commits != nil && *request.Commits == 0 {
+			return "no commit", time.Time{}
+		}
 		return "completed", time.Time{}
 	case worker.Status == "ready" && request.Status == "interrupted":
 		return "interrupted", time.Time{}
@@ -148,6 +152,9 @@ func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name strin
 	task := oneLine(list.Task)
 	if task == "" {
 		task = name
+		if worker.Name == "" && m.ambiguousWorkerName(worker) {
+			task = m.shortWorkerID(worker) + " " + task
+		}
 	}
 	if task == "" {
 		task = "Task unavailable"
@@ -161,10 +168,21 @@ func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name strin
 
 	detailWidth := max(0, width-lipgloss.Width(prefix))
 	model := listModel(worker, width < 50)
-	modelRoom := min(max(0, detailWidth/2), lipgloss.Width(model))
-	model = ansi.Truncate(model, modelRoom, "…")
+	// Keep an effort suffix visible when a long model needs shortening.
+	modelRoom := max(0, detailWidth-10)
+	if lipgloss.Width(model) > modelRoom {
+		if left, suffix, ok := strings.Cut(model, " "); ok && strings.LastIndexByte(suffix, ' ') >= 0 {
+			i := strings.LastIndexByte(suffix, ' ')
+			tail := suffix[i:]
+			model = ansi.Truncate(left+" "+suffix[:i], max(0, modelRoom-lipgloss.Width(tail)), "…") + tail
+		}
+		model = ansi.Truncate(model, modelRoom, "…")
+	}
 	activityRoom := max(0, detailWidth-lipgloss.Width(model+partSeparator))
-	if age != "" && lipgloss.Width(age)+5 <= activityRoom {
+	if age != "" && lipgloss.Width(age)+5 > activityRoom {
+		age = strings.TrimSuffix(age, " ago")
+	}
+	if age != "" && lipgloss.Width(age)+3 <= activityRoom {
 		activityRoom -= lipgloss.Width(age) + 1
 	} else {
 		age = ""
@@ -176,10 +194,15 @@ func (m model) activityWorkerEntry(worker core.Worker, info cardInfo, name strin
 	detail = model + partSeparator + detail
 	if resultDetail != "" && lipgloss.Width(detail+partSeparator+resultDetail) <= detailWidth {
 		detail += partSeparator + resultDetail
-	} else if older := info.olderFailuresText(); older != "" && lipgloss.Width(model+partSeparator+older) <= detailWidth {
-		// In the sidebar the title already names the current outcome.
-		// Keep the previous failure count visible across a successful retry.
+	} else if older := info.olderFailuresText(); older != "" && info.completedAfterFailure && width >= 40 {
+		// A completed retry also has an unread history. Preserve its age.
 		detail = model + partSeparator + older
+		if age != "" {
+			detail += " " + age
+		}
+	}
+	if strings.HasPrefix(info.requestNote, "WIP saved") && !strings.Contains(detail, "WIP saved") {
+		detail = model + partSeparator + "WIP saved"
 	}
 	if room := detailWidth - lipgloss.Width(detail+partSeparator); room >= minCardBranchCells && !m.isNarrow() {
 		if branch := s.branchRow(info, room, base); branch != "" {
