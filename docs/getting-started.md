@@ -110,7 +110,11 @@ Later you can use several reviewers at once, have findings [double-checked](refe
 
 ## 7. Close
 
-Select the worker, press F1, and confirm with Enter. Press Ctrl+Y to find its saved conversation in the archive. A writer that held nothing loses its worktree and branch with the close, and so does a writer whose commits are [provably in `origin/main`](coordinating-agent.md#closing-a-writer-with-commits); merging only in your own checkout is not enough. Otherwise the worktree remains available for reviewed cleanup with F6. By default the service also archives [finished workers](../GLOSSARY.md#roles) after 24 hours. [Archive and preferences](reference.md#open-the-tui)
+CLI `close WORKER_ID` requires the worker's owning conversation. If you started a worker directly from a terminal without a conversation, open the TUI with the `tui_command` from the start receipt or run `better-orchestrator tui`. When you are done with the worker, select its row, press F1, and confirm with Enter. This stops the worker and cancels any active or queued requests. Press Ctrl+Y to find its saved conversation in the archive.
+
+Worktree and branch removal has [separate checks](coordinating-agent.md#ownership-and-lifecycle). Close can remove an unchanged writer's checkout and branch, or one whose commits are [provably in `origin/main`](coordinating-agent.md#closing-a-writer-with-commits). A local merge alone does not qualify. Uncommitted work keeps the worktree and branch. Check the close notice for what was kept or removed. A retained worktree is available for reviewed cleanup with F6.
+
+By default the service also archives [finished workers](../GLOSSARY.md#roles) after 24 hours. [Archive and preferences](reference.md#open-the-tui)
 
 ## If work is stuck
 

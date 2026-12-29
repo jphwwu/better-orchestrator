@@ -266,7 +266,8 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 
-		return printJSON(closeOwnedWorker(ctx, client.CloseOwnedWorker, workerID, wait, closeWaitLimit, 200*time.Millisecond))
+		result, err := closeOwnedWorker(ctx, client.CloseOwnedWorker, workerID, wait, closeWaitLimit, 200*time.Millisecond)
+		return printJSON(result, closeGuidance(err))
 	case "cancel":
 		var options core.CancelOptions
 		flags := cancelFlags(&options)
@@ -871,6 +872,21 @@ func parseCloseArgs(args []string) (string, bool, error) {
 	}
 
 	return workerID, wait, nil
+}
+
+func closeGuidance(err error) error {
+	if !errors.Is(err, core.ErrWorkerCloseRefused) {
+		return err
+	}
+
+	// The close protocol sends these reasons as text, including on older services.
+	switch strings.TrimPrefix(err.Error(), core.ErrWorkerCloseRefused.Error()+": ") {
+	case "worker has no owning conversation", "close requires a conversation identity":
+		return fmt.Errorf("%w. To archive the worker, open the TUI with better-orchestrator tui, "+
+			"select the worker, press F1, and confirm with Enter when you are done with it", err)
+	default:
+		return err
+	}
 }
 
 // closeOwnedWorker closes the worker. With wait, a worker that is still

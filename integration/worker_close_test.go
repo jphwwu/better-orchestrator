@@ -128,6 +128,15 @@ func TestCloseRefusesForeignAndUnownedWorkersOfTheSharedService(t *testing.T) {
 		}
 		expectMCPRequestError(h, session, "close_worker", map[string]string{"worker_id": receipt.WorkerID}, reasons[index])
 
+		if index == 0 {
+			anonymous := inClaudeConversation(h, "")
+			stdout, stderr, err := cliOutput(anonymous, "close", receipt.WorkerID)
+			if err == nil || stdout != "" || !strings.Contains(stderr, "close requires a conversation identity") ||
+				!strings.Contains(stderr, "press F1, and confirm with Enter") || strings.Contains(stderr, "claim") {
+				t.Fatalf("unidentified CLI refusal for an owned worker: stdout %q, stderr %q, exit %v", stdout, stderr, err)
+			}
+		}
+
 		if after := cliJSON[core.WorkerList](caller, "list", "--all"); len(after.Workers) != index+1 || !reflect.DeepEqual(before, after) {
 			t.Fatalf("refused closes changed workers: before %+v, after %+v", before, after)
 		}
