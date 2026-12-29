@@ -49,6 +49,11 @@ type serviceIdentity struct {
 }
 
 func (tab sessionTab) identity() serviceIdentity {
+	if tab.socket != (local.SocketIdentity{}) {
+		// Session metadata is optional and can disappear independently of the
+		// listener. The client already binds actions to the observed socket.
+		return serviceIdentity{sessionID: tab.info.ID, stateDir: tab.info.StateDir, socket: tab.socket}
+	}
 	return serviceIdentity{sessionID: tab.info.ID, stateDir: tab.info.StateDir, socket: tab.socket, pid: tab.info.PID, started: tab.info.StartedAt}
 }
 
