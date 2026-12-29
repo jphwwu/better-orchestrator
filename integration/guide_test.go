@@ -145,7 +145,7 @@ func openGuide(t *testing.T, owner *harness, file string) func(string) string {
 
 func TestGuideJourney(t *testing.T) {
 	h := newSessionFixture(t)
-	commitInitialFile(h)
+	base := commitInitialFile(h)
 	owner, other := inCodexThread(h, deliveryOwnerSession), inCodexThread(h, deliveryOtherSession)
 	foreign := cliJSON[testReceipt](other, "start", "--repo", h.repo, "--role", "writing", "--commit", "never", "--ask-approvals", "--run", "shop", "--name", "price", "--task", independent, "--check", "test -f shared.txt")
 	file := guideFile(t, owner, `"runtime":"codex","ask_approvals":true,"check_commands":["test -f shared.txt"]`)
@@ -154,13 +154,13 @@ func TestGuideJourney(t *testing.T) {
 		t.Fatal(first)
 	}
 	t.Log("CLI guide + start, disconnect before ack")
-	workers := map[string]testReceipt{}
+	pending := map[string]testReceipt{}
 	for _, w := range cliJSON[core.WorkerList](owner, "list").Workers {
 		if w.ID != foreign.WorkerID {
-			workers[w.Name] = testReceipt{WorkerID: w.ID, RequestID: w.LatestRequestID}
+			pending[w.Name] = testReceipt{WorkerID: w.ID, RequestID: w.LatestRequestID}
 		}
 	}
-	a, b, c := workers["price"], workers["prices"], workers["prices-net"]
+	a, b, c := pending["price"], pending["prices"], pending["prices-net"]
 	waitForDeliveryWorkerReady(owner, c.WorkerID)
 	pollUntil(t, func() bool { return len(cliJSON[core.CoordinatorRequest](owner, "status", b.RequestID).Approvals) == 1 })
 	if _, err := other.command("answer", a.RequestID, "--text", "malicious").CombinedOutput(); err == nil {
@@ -181,8 +181,43 @@ func TestGuideJourney(t *testing.T) {
 	if strings.Contains(resumed, `"bundle_id"`) {
 		t.Fatal("the guide requires reading a raw bundle")
 	}
-	if got := peer("bundle"); !strings.Contains(got, `"repeat":true`) || !strings.Contains(got, a.RequestID) {
-		t.Fatalf("missing original bundle: %s", got)
+	questionBundle := guideJSON[core.RunBundle](t, send, "bundle")
+	if got := guideJSON[core.RunBundle](t, peer, "bundle"); !got.Repeat || got.BundleID != questionBundle.BundleID ||
+		!slices.ContainsFunc(got.Entries, func(entry core.RunEntry) bool { return entry.RequestID == a.RequestID }) {
+		t.Fatalf("second reader did not get the original question bundle: %+v", got)
+	}
+	ackInitial := func(bundle core.RunBundle, expectQuestion bool) {
+		t.Helper()
+		if bundle.BundleID == "" || bundle.RunLabel != "shop" || bundle.Repeat != expectQuestion || len(bundle.Entries) == 0 {
+			t.Fatalf("unexpected initial shop bundle: %+v", bundle)
+		}
+		for _, entry := range bundle.Entries {
+			want, ok := pending[entry.WorkerName]
+			if !ok || entry.WorkerID != want.WorkerID || entry.RequestID != want.RequestID ||
+				entry.Kind != "" || len(entry.Reviews) != 0 {
+				t.Fatalf("unexpected initial delivery: %+v", entry)
+			}
+			if entry.AwaitingAnswer {
+				if !expectQuestion || entry.RequestID != a.RequestID || len(entry.Questions) != 1 {
+					t.Fatalf("unexpected question delivery: %+v", entry)
+				}
+				question := entry.Questions[0]
+				if question.ID == "" || question.State != "pending" || len(question.Prompts) != 1 ||
+					question.Prompts[0].Question != "What output format?" {
+					t.Fatalf("unexpected delivered question: %+v", question)
+				}
+				expectQuestion = false
+				continue
+			}
+			if entry.Status != "completed" || entry.Check != "passed" {
+				t.Fatalf("expected a completed initial request with a passed check: %+v", entry)
+			}
+			delete(pending, entry.WorkerName)
+		}
+		if expectQuestion {
+			t.Fatalf("missing question in initial bundle: %+v", bundle)
+		}
+		ackGuideBundle(t, send, bundle.BundleID)
 	}
 	if got := send("answer price Markdown"); !strings.Contains(got, "Answer sent") {
 		t.Fatal(got)
@@ -190,9 +225,7 @@ func TestGuideJourney(t *testing.T) {
 	if got := peer("answer price other"); !strings.Contains(got, "Refused") {
 		t.Fatal(got)
 	}
-	if got := send("ack"); !strings.Contains(got, "Receipt confirmed") {
-		t.Fatal(got)
-	}
+	ackInitial(questionBundle, true)
 	n := cliJSON[core.CoordinatorRequest](owner, "status", a.RequestID)
 	if len(n.Questions) != 1 || !slices.Equal(n.Questions[0].Answers["format"], []string{"Markdown"}) {
 		t.Fatalf("answer: %+v", n.Questions)
@@ -210,15 +243,30 @@ func TestGuideJourney(t *testing.T) {
 	t.Log("TUI open + F5 + deny, CLI to TUI to CLI")
 	waitForDeliveryWorkerReady(owner, b.WorkerID)
 	waitForDeliveryWorkerReady(owner, a.WorkerID)
-	final := send("follow prices-net Revised shipping rule")
+	// The question bundle may already have confirmed a finished request.
+	// Each remaining bundle must account for at least one outstanding result.
+	for len(pending) > 0 {
+		send("wait")
+		ackInitial(guideJSON[core.RunBundle](t, send, "bundle"), false)
+	}
+	initial := guideJSON[core.CoordinatorRequest](t, send, "status prices-net")
+	if initial.WorkerID != c.WorkerID || initial.RequestID != c.RequestID || initial.Status != "completed" ||
+		initial.FinishedRevision.Head != base || initial.FinishedRevision.Tree == "" {
+		t.Fatalf("expected the initial prices-net result on %s: %+v", base, initial)
+	}
+	const followTask = "Revised shipping rule"
+	final := send("follow prices-net " + followTask)
 	if strings.Count(final, "check verified") != 3 || !strings.Contains(final, "Noted") || !strings.Contains(final, "Costs") || !strings.Contains(final, "not requested") || strings.Contains(final, foreign.WorkerID) {
 		t.Fatal(final)
 	}
-	if got := send("ack"); !strings.Contains(got, "Receipt confirmed") {
-		t.Fatal(got)
+	follow := guideFollowStatus(t, send, initial, followTask)
+	if follow.Revision != initial.FinishedRevision || follow.FinishedRevision != initial.FinishedRevision {
+		t.Fatalf("prices-net follow-up %s did not recheck the initial revision: start %+v, finish %+v, want %+v",
+			follow.RequestID, follow.Revision, follow.FinishedRevision, initial.FinishedRevision)
 	}
+	verifyAndAckGuideFollow(t, send, "shop", follow, base, final)
 	t.Log("CLI follow + ack with three fresh inspections")
-	if got := peer("follow prices-net Revised shipping rule"); !strings.Contains(got, "Refused") {
+	if got := peer("follow prices-net " + followTask); !strings.Contains(got, "Refused") {
 		t.Fatal(got)
 	}
 	for _, w := range cliJSON[core.WorkerList](owner, "list").Workers {
@@ -269,7 +317,7 @@ func TestGuideJointSelectionAndRestart(t *testing.T) {
 			status.FinishedRevision.Tree == "" || status.FinishedRevision != status.Revision {
 			t.Fatalf("initial %s request %s did not finish on %s: %+v", name, w.LatestRequestID, base, status)
 		}
-		bundle := guideBundle(t, send)
+		bundle := guideBundle(t, send, "pair")
 		entry := bundle.Entries[0]
 		if entry.RequestID != status.RequestID || entry.WorkerID != w.ID || entry.WorkerName != name || entry.Kind != "" ||
 			len(entry.Reviews) != 0 {
@@ -305,7 +353,7 @@ func TestGuideJointSelectionAndRestart(t *testing.T) {
 	// The first wait inside follow returns beta's unconfirmed initial result.
 	// Hold alpha's new turn until the exact bundle has been read and confirmed.
 	partial := send("follow alpha " + guideAlphaFollow)
-	repeated := guideBundle(t, send)
+	repeated := guideBundle(t, send, "pair")
 	if !strings.Contains(partial, "Repeated delivery") || !strings.Contains(partial, "check stale") ||
 		!repeated.Repeat || repeated.BundleID != betaBundle.BundleID ||
 		repeated.Entries[0].RequestID != betaFirst.RequestID || repeated.Entries[0].WorkerID != betaFirst.WorkerID ||
@@ -323,16 +371,16 @@ func TestGuideJointSelectionAndRestart(t *testing.T) {
 	ackGuideBundle(t, send, repeated.BundleID)
 	release(guideAlphaFollow)
 	alphaResult := send("wait")
-	verifyAndAckGuideFollow(t, send, alpha, heads["alpha"], alphaResult)
+	verifyAndAckGuideFollow(t, send, "pair", alpha, heads["alpha"], alphaResult)
 
 	betaResult := send("follow beta " + readPathReviewWriterTask)
 	beta := guideFollowStatus(t, send, betaFirst, readPathReviewWriterTask)
-	verifyAndAckGuideFollow(t, send, beta, heads["beta"], betaResult)
+	verifyAndAckGuideFollow(t, send, "pair", beta, heads["beta"], betaResult)
 
 	if got := send("review alpha"); !strings.Contains(got, "review clean") {
 		t.Fatal(got)
 	}
-	reviewBundle := guideBundle(t, send)
+	reviewBundle := guideBundle(t, send, "pair")
 	reviewDelivery := reviewBundle.Entries[0]
 	reviewed := guideJSON[core.RequestChanges](t, send, "diff alpha")
 	if reviewBundle.Repeat || reviewed.RequestID != alpha.RequestID || !reviewed.Acceptance.Ready || reviewed.Review == nil ||
@@ -448,12 +496,12 @@ func guideJSON[T any](t *testing.T, send func(string) string, command string) T 
 	return result
 }
 
-func guideBundle(t *testing.T, send func(string) string) core.RunBundle {
+func guideBundle(t *testing.T, send func(string) string, run string) core.RunBundle {
 	t.Helper()
 	bundle := guideJSON[core.RunBundle](t, send, "bundle")
-	if bundle.BundleID == "" || bundle.RunLabel != "pair" || bundle.More || len(bundle.Entries) != 1 ||
+	if bundle.BundleID == "" || bundle.RunLabel != run || bundle.More || len(bundle.Entries) != 1 ||
 		bundle.Entries[0].Status != "completed" {
-		t.Fatalf("expected a single completed request in the pair bundle: %+v", bundle)
+		t.Fatalf("expected a single completed request in the %s bundle: %+v", run, bundle)
 	}
 	return bundle
 }
@@ -476,9 +524,9 @@ func guideFollowStatus(t *testing.T, send func(string) string, first core.Coordi
 	return follow
 }
 
-func verifyAndAckGuideFollow(t *testing.T, send func(string) string, follow core.CoordinatorRequest, head, output string) {
+func verifyAndAckGuideFollow(t *testing.T, send func(string) string, run string, follow core.CoordinatorRequest, head, output string) {
 	t.Helper()
-	bundle := guideBundle(t, send)
+	bundle := guideBundle(t, send, run)
 	entry := bundle.Entries[0]
 	if bundle.Repeat || entry.RequestID != follow.RequestID || entry.WorkerID != follow.WorkerID ||
 		entry.WorkerName != follow.Name || entry.Kind != "" || len(entry.Reviews) != 0 || entry.Check != "passed" {
