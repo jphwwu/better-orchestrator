@@ -24,6 +24,7 @@ const (
 // sessionTab shows a running orchestrator service with the native subagents
 // that belong to it. The shared tab shows subagents without a service too.
 type sessionTab struct {
+	socket     local.SocketIdentity
 	info       local.SessionInfo
 	client     *local.Client
 	workers    int
@@ -64,6 +65,8 @@ type model struct {
 	settingsDialog  *settingsDialog
 	pendingSettings []*settingsEdit
 
+	// listProjection is set only on a temporary model for another tab’s rows.
+	listProjection bool
 	foldedSections map[workerSectionKey]bool
 	focusedSection *workerSectionKey
 
@@ -166,21 +169,23 @@ type model struct {
 	// Only a refresh for the selected session confirms that it is empty.
 	sessionEmpty bool
 
-	sessions       []sessionTab
-	current        string
-	requested      string
-	discovered     bool
-	discoverErr    error
-	openOldest     bool
-	tabSelections  map[string]sessionSelection
-	selectedNative string
+	sessions           []sessionTab
+	current            string
+	requested          string
+	discovered         bool
+	discoverErr        error
+	openOldest         bool
+	tabSelections      map[string]sessionSelection
+	selectedNative     string
+	nativeConversation string
+	selectionLost      bool
 
 	question         *questionReview
 	questionDrafts   map[questionDraftKey]*questionReview
 	focusedResult    string
 	readResults      map[string]bool
 	readingResults   map[string]bool
-	attentionVisited map[string]bool
+	attentionVisited map[attentionVisit]bool
 	attentionNotice  string
 	// mouseFree is true while mouse capture is off, so that the terminal's own
 	// text selection works. clipboard receives text copied from the TUI.
@@ -203,6 +208,7 @@ type snapshotMessage struct {
 }
 
 type sessionSelection struct {
+	read     map[string]bool
 	workerID string
 	focus    workerListSelection
 }
@@ -217,8 +223,8 @@ type refreshMessage struct{ tick uint64 }
 
 type discoverMessage struct{}
 
-// Run opens the TUI on running services and recent Claude sessions. It opens
-// sessionID first when that session is running. A non-empty repository limits
+// Run opens the TUI on running services and recent Claude sessions. An explicit
+// sessionID opens a single tab at a time. A non-empty repository limits
 // the view to the workers of that Git repository and its worktrees.
 func Run(ctx context.Context, sessionID, repository string) error {
 	var scope *local.RepositoryScope
@@ -284,19 +290,24 @@ func (m model) discover() tea.Msg {
 	alive := make([]bool, len(infos))
 	done := make(chan int, len(infos))
 	for index, info := range infos {
-		tabs[index] = sessionTab{info: info, client: local.UserClientFor(info)}
+		tabs[index] = sessionTab{info: info}
 		go func() {
 			defer func() { done <- index }()
 			ctx, cancel := context.WithTimeout(m.ctx, time.Second)
 			defer cancel()
+			client, socket, err := local.DiscoveredClient(info)
+			if err != nil {
+				return
+			}
+			tabs[index].client, tabs[index].socket = client, socket
 			var previous local.SnapshotView
 			for _, old := range m.allTabs {
-				if old.info.ID == info.ID && old.info.StateDir == info.StateDir && old.view != nil {
+				if old.identity() == tabs[index].identity() && old.view != nil {
 					previous = *old.view
 					break
 				}
 			}
-			view, _, err := tabs[index].client.RefreshSnapshot(ctx, previous, "", nil)
+			view, err := m.discoveryView(ctx, tabs[index], previous)
 			if err != nil {
 				return
 			}
@@ -393,9 +404,10 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.discoverErr = msg.err
 		m.discoverIncomplete = msg.incomplete
 		if msg.err == nil {
+			m.forgetDeparted(msg.sessions)
 			for _, tab := range msg.sessions {
 				for _, old := range m.sessions {
-					if old.info.ID == tab.info.ID {
+					if old.identity() == tab.identity() {
 						m.noticeClosedWorkers(old.data.Workers, tab.data)
 					}
 				}
@@ -449,6 +461,9 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case resultReadMessage:
+		if msg.service != (serviceIdentity{}) && msg.service != m.currentService() {
+			return m, nil
+		}
 		delete(m.readingResults, msg.requestID)
 		if msg.err == nil {
 			m.rememberReadResult(msg.requestID)
@@ -653,21 +668,41 @@ func (m *model) updateSessions(tabs []sessionTab) {
 		}
 
 		if m.selectedNative != "" && !slices.ContainsFunc(tab.subagents, func(agent local.ClaudeSubagent) bool {
-			return agent.ID == m.selectedNative
+			return agent.ID == m.selectedNative && agent.ConversationID == m.nativeConversation
 		}) {
 			m.selectedNative, m.offset = "", 0
+			m.selectionLost = true
 			m.reconcileWorkerSections()
 		}
 
 		return
 	}
-	if m.requested != "" && slices.ContainsFunc(tabs, func(tab sessionTab) bool { return tab.info.ID == m.requested }) {
-		m.switchSession(m.requested)
+	lost := m.selectionLost
+	defer func() {
+		if lost {
+			m.selectionLost = true
+			m.focusedSection, m.selectedNative = nil, ""
+		}
+	}()
+	if m.requested != "" {
+		if slices.ContainsFunc(tabs, func(tab sessionTab) bool { return tab.info.ID == m.requested }) {
+			m.switchSession(m.requested)
+		} else {
+			m.switchSession("")
+		}
 		return
 	}
 	if len(tabs) == 0 {
 		m.switchSession("")
 		return
+	}
+	if !m.inboxShown() && m.workerGrouping() == local.GroupByConversation {
+		for _, tab := range tabs {
+			if len(tab.data.Workers) > 0 || len(tab.subagents) > 0 {
+				m.switchSession(tab.info.ID)
+				return
+			}
+		}
 	}
 	m.switchSession(tabs[0].info.ID)
 }
@@ -679,8 +714,8 @@ func (m *model) switchSession(id string) {
 	if m.question != nil || m.review != nil {
 		m.decisionExpired = "Session changed during a decision"
 	}
-	if m.current != "" {
-		selection := sessionSelection{focus: m.currentListSelection()}
+	if m.current != "" && !m.selectionLost {
+		selection := sessionSelection{focus: m.currentListSelection(), read: m.readResults}
 		if m.selected < len(m.data.Workers) {
 			selection.workerID = m.data.Workers[m.selected].ID
 		}
@@ -689,6 +724,12 @@ func (m *model) switchSession(id string) {
 		}
 		m.tabSelections[m.current] = selection
 	}
+	if m.client != nil || m.tabSelections[id].read != nil {
+		m.readResults = m.tabSelections[id].read
+	}
+	m.readingResults = nil
+	m.changeCounts, m.countLoads, m.wasBusy = nil, nil, nil
+	m.selectionLost = false
 	m.current, m.client, m.err, m.liveView = id, nil, nil, nil
 	m.sessionEmpty = false
 	m.clearConversationChecks()
@@ -715,11 +756,18 @@ func (m *model) switchSession(id string) {
 			case sectionRow:
 				m.focusedSection = &focus.section
 			case subagentRow:
-				if slices.ContainsFunc(tab.subagents, func(agent local.ClaudeSubagent) bool { return agent.ID == focus.id }) {
-					m.selectedNative = focus.id
+				if slices.ContainsFunc(tab.subagents, func(agent local.ClaudeSubagent) bool {
+					return agent.ID == focus.id && agent.ConversationID == focus.conversationID
+				}) {
+					m.selectedNative, m.nativeConversation = focus.id, focus.conversationID
 				}
 			}
 			m.applySnapshot(tab.snapshot())
+			// Pin the implicit first selection of a hook-only tab before a
+			// different conversation can take its place on the next discovery.
+			if agent, ok := m.selectedClaudeSubagent(); ok {
+				m.selectedNative, m.nativeConversation = agent.ID, agent.ConversationID
+			}
 			break
 		}
 	}
@@ -1078,6 +1126,9 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if action == "close-failed" || action == "close-finished" {
+		if _, native := m.selectedClaudeSubagent(); native || m.selectionLost {
+			return m, nil
+		}
 		selection := closeFailedWorkers
 		if action == "close-finished" {
 			selection = closeFinishedWorkers
@@ -1208,6 +1259,7 @@ func (m *model) selectWorker(index int) {
 		return
 	}
 
+	m.selectionLost = false
 	selected := min(max(index, 0), len(m.data.Workers)-1)
 	if m.showsSectionHeaders() {
 		delete(m.foldedSections, m.sectionKey(selected))
@@ -1273,11 +1325,13 @@ func (m model) renderFrame() string {
 		body = s.box("Better Orchestrator", []string{s.muted.Render(spinner() + " Looking for sessions…")}, g.body.w, g.body.h, true)
 	case m.setupShown():
 		body = s.box("Better Orchestrator", m.visibleSetup(g.body), g.body.w, g.body.h, true)
+	case m.current == "" && m.requested != "":
+		body = s.box("Session only", wrapStyled("Waiting for session "+oneLine(m.requested), g.body.w-4, s.muted), g.body.w, g.body.h, true)
 	case m.current == "" && m.discoverIncomplete:
 		body = s.box("Better Orchestrator", wrapStyled("Could not reach every session; retrying.", g.body.w-4, s.muted), g.body.w, g.body.h, true)
 	case m.current == "":
 		body = s.box("Better Orchestrator", wrapStyled(emptyScopeHint, g.body.w-4, s.muted), g.body.w, g.body.h, true)
-	case m.err != nil:
+	case m.err != nil && !m.combinedConversations():
 		// The TUI polls the session again on its own; workers keep running meanwhile.
 		notice := "Lost the connection to this session; retrying. Workers keep running."
 		lines := append(wrapStyled(notice, g.body.w-4, s.muted), wrapStyled(clean(m.err.Error()), g.body.w-4, s.failure)...)
@@ -1292,7 +1346,9 @@ func (m model) renderFrame() string {
 	default:
 		workers := m.workerListFrame(g)
 		var history []string
-		if m.changes != nil {
+		if m.err != nil {
+			history = s.box("Session unavailable", wrapStyled("Lost the connection to this session. Retrying…", g.history.w-4, s.failure), g.history.w, g.history.h, true)
+		} else if m.changes != nil {
 			history = s.box("Worktree changes · "+m.data.Workers[m.selected].DisplayName(), m.visibleWorktreeChanges(g.history), g.history.w, g.history.h, true)
 		} else {
 			history = m.historyFrame(g.history)
@@ -1453,6 +1509,11 @@ func (m model) renderHistory(width int) historyView {
 	s := m.theme()
 
 	view := historyView{focused: -1}
+	if m.selectionLost {
+		view.add(lineTarget{}, wrapStyled("Selection cleared. The session or agent changed.", width, s.warning)...)
+		view.add(lineTarget{}, wrapStyled("Press ↓ or click an agent to select it.", width, s.text)...)
+		return view
+	}
 	if agent, ok := m.selectedClaudeSubagent(); ok {
 		view.add(lineTarget{}, m.claudeSubagentDetails(agent, width)...)
 		return view

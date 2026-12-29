@@ -840,7 +840,7 @@ func runMCP(ctx context.Context, args []string) error {
 
 func tuiFlags() (*flag.FlagSet, *string, *string) {
 	flags := flag.NewFlagSet("tui", flag.ContinueOnError)
-	session := flags.String("session", "", "open this session first")
+	session := flags.String("session", "", "show one tab at a time, starting with this session")
 	repository := flags.String("repo", os.Getenv("BETTER_ORCHESTRATOR_REPO"), "show only the workers of this Git repository")
 	return flags, session, repository
 }

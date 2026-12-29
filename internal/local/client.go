@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
@@ -64,6 +65,37 @@ func newClient(actor role) (*Client, error) {
 }
 
 func clientForDirectory(dir string, actor role) *Client {
+	return clientForSocket(dir, actor, SocketIdentity{})
+}
+
+// SocketIdentity distinguishes successive listeners at the same path.
+type SocketIdentity struct {
+	device, inode uint64
+	modified      time.Time
+}
+
+func socketIdentity(path string) (SocketIdentity, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return SocketIdentity{}, err
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	return SocketIdentity{uint64(stat.Dev), uint64(stat.Ino), info.ModTime()}, nil
+}
+
+// DiscoveredClient binds every TUI request, including deferred actions, to
+// the socket which supplied this session's list.
+func DiscoveredClient(session SessionInfo) (*Client, SocketIdentity, error) {
+	identity, err := socketIdentity(socketPath(session.StateDir, user))
+	if err != nil {
+		return nil, SocketIdentity{}, err
+	}
+	client := clientForSocket(session.StateDir, user, identity)
+	client.privateSession = !session.Shared
+	return client, identity, nil
+}
+
+func clientForSocket(dir string, actor role, expected SocketIdentity) *Client {
 	path := socketPath(dir, actor)
 	transport := &http.Transport{
 		DisableKeepAlives: true,
@@ -84,6 +116,13 @@ func clientForDirectory(dir string, actor role) *Client {
 			conn, err := dialer.DialContext(ctx, "unix", path)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", errUnreachable, err)
+			}
+			// Check after connecting and before the transport writes a request.
+			if expected != (SocketIdentity{}) {
+				if current, err := socketIdentity(path); err != nil || current != expected {
+					_ = conn.Close()
+					return nil, fmt.Errorf("%w: session socket changed", errNotSent)
+				}
 			}
 			return conn, nil
 		},
@@ -564,6 +603,9 @@ func callOnce[Response any](ctx context.Context, c *Client, method, path string,
 	}
 	if c.workerOwner.OwnerID != "" {
 		request.Header.Set(workerOwnerHeader, c.workerOwner.OwnerID)
+		if c.workerOwner.OwnerSource != "" {
+			request.Header.Set(workerOwnerSourceHeader, c.workerOwner.OwnerSource)
+		}
 		if c.workerOwner.OwnerLabel != "" {
 			request.Header.Set(workerOwnerLabelHeader, c.workerOwner.OwnerLabel)
 		}

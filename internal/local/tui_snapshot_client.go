@@ -30,6 +30,9 @@ type SnapshotView struct {
 	outputs  map[core.TUIToolKey]string
 }
 
+// Legacy reports whether the service can only send complete histories.
+func (view SnapshotView) Legacy() bool { return view.legacy }
+
 func (view SnapshotView) HasConversation(workerID string) bool {
 	return view.legacy || view.worker == workerID
 }

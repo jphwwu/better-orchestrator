@@ -122,6 +122,7 @@ const (
 )
 
 const workerOwnerHeader = "X-Better-Orchestrator-Worker-Owner"
+const workerOwnerSourceHeader = "X-Better-Orchestrator-Worker-Owner-Source"
 const workerOwnerLabelHeader = "X-Better-Orchestrator-Worker-Owner-Label"
 
 // ConversationRename is the TUI's request to label a conversation.
@@ -131,9 +132,13 @@ type ConversationRename struct {
 }
 
 func requestWorkerOwner(r *http.Request) core.WorkerOwner {
-	return core.WorkerOwner{
+	owner := core.WorkerOwner{
 		OwnerID: r.Header.Get(workerOwnerHeader), OwnerLabel: r.Header.Get(workerOwnerLabelHeader),
 	}
+	if source := r.Header.Get(workerOwnerSourceHeader); owner.OwnerID != "" && (source == codexThreadSource || source == "claude-session") {
+		owner.OwnerSource = source
+	}
+	return owner
 }
 
 // StateDirectory returns the shared service's state directory.

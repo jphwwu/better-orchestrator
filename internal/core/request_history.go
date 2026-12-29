@@ -35,8 +35,9 @@ type workerRecord struct {
 
 // Keep the top-level field names used in request history.
 type recordedWorkerOwner struct {
-	OwnerID    string `json:"worker_owner,omitempty"`
-	OwnerLabel string `json:"worker_owner_label,omitempty"`
+	OwnerID     string `json:"worker_owner,omitempty"`
+	OwnerSource string `json:"worker_owner_source,omitempty"`
+	OwnerLabel  string `json:"worker_owner_label,omitempty"`
 	// Records from before explicit labels leave it false: their labels are directory names.
 	OwnerLabelSet bool  `json:"worker_owner_label_set,omitempty"`
 	OwnerLabelRev int64 `json:"worker_owner_label_rev,omitempty"`

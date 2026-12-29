@@ -41,7 +41,7 @@ func (m model) inboxKeepsAgent(agent local.ClaudeSubagent) bool {
 	}
 
 	selected, ok := m.selectedClaudeSubagent()
-	return ok && selected.ID == agent.ID
+	return ok && selected.ID == agent.ID && selected.ConversationID == agent.ConversationID
 }
 
 // inboxSections are the main list's sections, narrowed to the workers the
@@ -111,7 +111,9 @@ func (m model) selectedTableRow() int {
 	case workerRow:
 		return m.selected
 	case subagentRow:
-		if index := slices.IndexFunc(m.claudeSubagents(), func(agent local.ClaudeSubagent) bool { return agent.ID == selection.id }); index >= 0 {
+		if index := slices.IndexFunc(m.claudeSubagents(), func(agent local.ClaudeSubagent) bool {
+			return agent.ID == selection.id && agent.ConversationID == selection.conversationID
+		}); index >= 0 {
 			return len(m.data.Workers) + index
 		}
 	}

@@ -42,6 +42,7 @@ func countChanges(data core.WorktreeChanges) changeCount {
 }
 
 type changeCountMessage struct {
+	service  serviceIdentity
 	workerID string
 	data     core.WorktreeChanges
 	err      error
@@ -110,16 +111,20 @@ func (m *model) loadChangeCount(workerID string) tea.Cmd {
 
 	m.countLoads[workerID] = true
 	client, parent := m.client, m.ctx
+	service := m.currentService()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, changeCountTimeout)
 		defer cancel()
 
 		data, err := client.WorktreeChangeSummary(ctx, workerID)
-		return changeCountMessage{workerID: workerID, data: data, err: err}
+		return changeCountMessage{service: service, workerID: workerID, data: data, err: err}
 	}
 }
 
 func (m *model) finishChangeCount(msg changeCountMessage) {
+	if msg.service != (serviceIdentity{}) && msg.service != m.currentService() {
+		return
+	}
 	delete(m.countLoads, msg.workerID)
 	if m.changeCounts == nil {
 		m.changeCounts = make(map[string]changeCount)

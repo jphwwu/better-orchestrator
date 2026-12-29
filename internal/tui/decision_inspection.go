@@ -49,7 +49,7 @@ func (m *model) returnFromDecision() {
 	case sectionRow:
 		m.focusSection(origin.selection.section)
 	case subagentRow:
-		m.selectClaudeSubagent(origin.selection.id)
+		m.selectNativeRow(origin.selection)
 	}
 	m.offset, m.focusedResult, m.followGroup = origin.offset, origin.focusedResult, origin.followGroup
 }

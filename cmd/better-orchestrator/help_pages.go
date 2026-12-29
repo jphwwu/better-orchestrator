@@ -24,8 +24,8 @@ Approvals stay in the TUI. The guide never merges or pushes.`,
 conversations, answer questions, and decide approvals. Running
 better-orchestrator without arguments opens the same terminal.`,
 		options: `View
-  --session ID   Select a running session first. Defaults to the first
-                 available session, with the shared service listed first.
+  --session ID   Show one tab at a time, starting with this session.
+                 Without this flag the conversation view spans sessions.
   --repo PATH    Limit the view to a Git checkout and its worktrees. Defaults
                  to BETTER_ORCHESTRATOR_REPO when set, or all repositories.`,
 		examples: []string{"tui", "tui --session demo --repo ."},

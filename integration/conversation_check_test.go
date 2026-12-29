@@ -95,9 +95,17 @@ func TestHistoricalCheckAcrossConversationF10AndCLI(t *testing.T) {
 	showLarge("Acceptance · blocked", "Check passed (revision stale)")
 	large.typeKeys(t, esc)
 	showLarge(historical, differed)
-	h.crash()
-	h.startService()
-	waitForWriterInspection(h, writer.RequestID)
+	// A replacement service may reuse the same socket and worker IDs.
+	// Wait for discovery, then explicitly select the recovered writer.
+	reconnect := func(requestID string) {
+		t.Helper()
+		h.crash()
+		h.startService()
+		waitForWriterInspection(h, requestID)
+		showLarge("Selection cleared", "Press ↓ or click an agent")
+		large.typeKeys(t, "\x1b[B")
+	}
+	reconnect(writer.RequestID)
 	showLarge(historical, unknown)
 	assertCLI(writer.RequestID, "stale", false)
 
@@ -107,6 +115,10 @@ func TestHistoricalCheckAcrossConversationF10AndCLI(t *testing.T) {
 	assertCLI(next.RequestID, "verified", true)
 	assertCLI(writer.RequestID, "stale", false)
 	showLarge(historical, "Request "+next.RequestID, unknown)
+	reconnect(next.RequestID)
+	showLarge(historical, "Request "+next.RequestID, unknown)
+	assertCLI(next.RequestID, "verified", true)
+	assertCLI(writer.RequestID, "stale", false)
 	cliJSON[core.CloseResult](owner, "close", writer.WorkerID, "--wait")
 	showLarge("No live workers in this session", "1 closed worker", "Copy preview")
 	large.typeKeys(t, openArchiveKey)

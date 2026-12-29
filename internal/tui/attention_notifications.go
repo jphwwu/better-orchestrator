@@ -17,6 +17,7 @@ import (
 // attentionMessage is a worker of a session that started waiting for the
 // user, as its service reported it.
 type attentionMessage struct {
+	service   serviceIdentity
 	sessionID string
 	event     core.WorkerAttention
 }
@@ -42,6 +43,17 @@ type attentionWatches struct {
 type serviceIdentity struct {
 	sessionID string
 	stateDir  string
+	socket    local.SocketIdentity
+	pid       int
+	started   time.Time
+}
+
+func (tab sessionTab) identity() serviceIdentity {
+	return serviceIdentity{sessionID: tab.info.ID, stateDir: tab.info.StateDir, socket: tab.socket, pid: tab.info.PID, started: tab.info.StartedAt}
+}
+
+func (msg attentionMessage) from(tab sessionTab) bool {
+	return tab.info.ID == msg.sessionID && (msg.service == (serviceIdentity{}) || msg.service == tab.identity())
 }
 
 type attentionWatch struct {
@@ -80,7 +92,7 @@ func (w *attentionWatches) update(ctx context.Context, tabs []sessionTab) {
 		if tab.client == nil {
 			continue
 		}
-		identity := serviceIdentity{sessionID: tab.info.ID, stateDir: tab.info.StateDir}
+		identity := tab.identity()
 		live[identity] = true
 		if _, ok := w.watches[identity]; ok {
 			continue
@@ -103,7 +115,7 @@ func (w *attentionWatches) watch(ctx context.Context, tab sessionTab) {
 	for ctx.Err() == nil {
 		_ = w.connect(ctx, tab, w.claim, w.hostApp(), func(event core.WorkerAttention) {
 			select {
-			case w.events <- attentionMessage{sessionID: tab.info.ID, event: event}:
+			case w.events <- attentionMessage{service: tab.identity(), sessionID: tab.info.ID, event: event}:
 			case <-ctx.Done():
 			}
 		})
@@ -150,13 +162,13 @@ type attentionClaimMessage struct {
 const attentionClaimTimeout = 5 * time.Second
 
 // noticeWorkerAttention selects a worker that waits for the user, as F3
-// does, unless the user is typing a message. When the service asked this TUI
+// does, unless the user is typing or must reselect an agent. When the service asked this TUI
 // to notify, it claims the event, and the returned command brings the
 // service's answer. The current handoff keeps fallback available until the
 // TUI reports that it wrote the notification.
 func (m *model) noticeWorkerAttention(msg attentionMessage) tea.Cmd {
 	label := msg.sessionID
-	tabIndex := slices.IndexFunc(m.sessions, func(tab sessionTab) bool { return tab.info.ID == msg.sessionID })
+	tabIndex := slices.IndexFunc(m.sessions, msg.from)
 	if tabIndex >= 0 {
 		label = m.sessions[tabIndex].info.Label
 	}
@@ -170,11 +182,11 @@ func (m *model) noticeWorkerAttention(msg attentionMessage) tea.Cmd {
 		claim = m.claimAttentionNotification(msg, text)
 	}
 
-	if tabIndex < 0 || m.typingMessage() ||
+	if tabIndex < 0 || m.selectionLost || m.requested != "" && msg.sessionID != m.current || m.typingMessage() ||
 		(m.question != nil && m.question.submitting) || (m.review != nil && m.review.submitting) {
 		return claim
 	}
-	data := m.sessions[tabIndex].snapshot()
+	data := m.sessions[tabIndex].data
 	if msg.sessionID == m.current {
 		data = m.data
 		if workerID, _ := m.decisionTarget(); workerID == msg.event.WorkerID {
@@ -207,7 +219,7 @@ func (m *model) noticeWorkerAttention(msg attentionMessage) tea.Cmd {
 // so its service shows the notification.
 func (m model) claimAttentionNotification(msg attentionMessage, text string) tea.Cmd {
 	// The repository scope can hide the session's tab; allTabs still has it.
-	isEventSession := func(tab sessionTab) bool { return tab.info.ID == msg.sessionID }
+	isEventSession := msg.from
 	tabIndex, tabs := slices.IndexFunc(m.allTabs, isEventSession), m.allTabs
 	if tabIndex < 0 {
 		tabIndex, tabs = slices.IndexFunc(m.sessions, isEventSession), m.sessions

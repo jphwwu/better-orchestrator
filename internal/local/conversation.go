@@ -65,5 +65,5 @@ func (c conversation) owner(directory string) core.WorkerOwner {
 		label = "Codex · " + label + c.id[:suffixLength]
 	}
 
-	return core.WorkerOwner{OwnerID: c.id, OwnerLabel: core.NormalizeOwnerLabel(c.id, label)}
+	return core.WorkerOwner{OwnerID: c.id, OwnerSource: c.source, OwnerLabel: core.NormalizeOwnerLabel(c.id, label)}
 }
