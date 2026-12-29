@@ -162,9 +162,15 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 	}
 
 	previous := *group
+	// A runtime can reuse an item ID for a different command in this turn.
+	// A repeated start of the same command can also arrive after its end.
+	if previous.ended() && update.Status == toolRunning && update.Kind == "exec" && update.Call != "" &&
+		(previous.Call != request.output.Text(update.Call) || previous.FullCommand != request.output.Text(update.FullCommand)) {
+		*group = ToolGroup{TurnID: update.TurnID, ItemID: update.ItemID, Kind: update.Kind, StartedAt: time.Now().UTC()}
+	}
 	// Late output or an old start can carry a title for a settled tool.
 	// Keep its end and only merge new status evidence from terminal updates.
-	updateMetadata := !previous.ended() || update.Status != "" && update.Status != toolRunning
+	updateMetadata := !group.ended() || update.Status != "" && update.Status != toolRunning
 	if updateMetadata && update.Kind == "exec" {
 		// OpenCode can supply the shell input after its initial tool_call.
 		group.Kind = update.Kind
@@ -177,7 +183,7 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		group.Refusal = request.output.Text(update.Refusal)
 	}
 
-	if update.Activity != "" && !previous.ended() &&
+	if update.Activity != "" && !group.ended() &&
 		(update.Status == toolRunning || update.Status == "" || group.activity == "" || group.activity == working) {
 		group.activity = update.Activity
 	}
@@ -192,9 +198,8 @@ func (s *Service) recordToolUpdate(run *workerRun, request *requestRun, update r
 		if update.Status != previous.Status || update.ExitCode != nil {
 			group.ExitCode = update.ExitCode
 		}
-		if update.Status != previous.Status || tested != (RequestRevision{}) {
-			group.TestedRevision = tested
-		}
+		// Only the observation for this event can establish a tested revision.
+		group.TestedRevision = tested
 		group.Status = update.Status
 	}
 

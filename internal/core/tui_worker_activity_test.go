@@ -144,6 +144,18 @@ func TestTUIWorkerActivityRecordsToolCompletionWhileRequestKeepsWorking(t *testi
 		r.Status != working || r.ToolGroups[0].Output != "late output\n" {
 		t.Fatalf("full snapshot after late output = %+v, request = %+v", w, r)
 	}
+
+	send(start)
+	if got := f.service.Snapshot().Workers[0].LatestActivity; got != after.LatestActivity {
+		t.Fatalf("a repeated start revived the finished command: %s", got)
+	}
+	send(runtime.ToolUpdate{Kind: "exec", Call: "grep slow timing.log", Status: toolRunning, Activity: "Running grep slow timing.log"})
+	next := f.service.Snapshot()
+	step := next.Requests[id].ToolGroups[0]
+	if next.Workers[0].LatestActivity != "Running grep slow timing.log" || step.Status != toolRunning ||
+		step.Output != "" || step.ExitCode != nil || step.TestedRevision != (RequestRevision{}) {
+		t.Fatalf("reused item kept evidence from the previous command: %+v", step)
+	}
 }
 
 func TestTUIWorkerActivityKeepsParallelRunningTestAndRecordedFailure(t *testing.T) {
