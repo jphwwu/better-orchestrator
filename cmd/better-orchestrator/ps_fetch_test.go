@@ -59,7 +59,13 @@ func TestPSLimitsFetchesAndKeepsHealthyResultsAfterSeveralSlowServices(t *testin
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, `{"workers":[{"id":"worker_HEALTHY","name":"healthy","status":"ready","run_label":"Audit"}],"run_costs":{"Audit":"codex 1 in, 2 out tokens"}}`)
+		_, _ = io.WriteString(w, `{
+			"workers":[{"id":"worker_HEALTHY","name":"healthy","status":"ready","run_label":"Audit",
+				"role":"writing","commit":"auto","latest_request_id":"latest","request_ids":["latest"]}],
+			"requests":{"latest":{"worker_id":"worker_HEALTHY","status":"failed","commits":0,
+				"wip_commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+			"run_costs":{"Audit":"codex 1 in, 2 out tokens"}
+		}`)
 	})
 	result := make(chan psTestResult, 1)
 	started := time.Now()
@@ -82,7 +88,7 @@ func TestPSLimitsFetchesAndKeepsHealthyResultsAfterSeveralSlowServices(t *testin
 		strings.Contains(got.err.Error(), "slow-") || strings.Contains(got.err.Error(), "z-healthy") {
 		t.Errorf("ps diagnostic = %v, want %s without socket or session names", got.err, want)
 	}
-	if !strings.Contains(got.output, "healthy") ||
+	if !strings.Contains(got.output, "healthy") || !strings.Contains(got.output, "✕ failed · WIP saved") ||
 		!strings.Contains(got.output, "run Audit: codex 1 in, 2 out tokens (partial report)") {
 		t.Errorf("partial ps output = %q", got.output)
 	}

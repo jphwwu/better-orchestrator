@@ -104,3 +104,16 @@ func TestTUIRequestSummaryCarriesCheckStatusOnly(t *testing.T) {
 		t.Fatalf("check: %+v", summary.Check)
 	}
 }
+
+func TestTUIRequestSummaryCarriesTheRecordedWIPWithoutHistory(t *testing.T) {
+	const commit = "1234567890abcdef1234567890abcdef12345678"
+	zero := 0
+	summary := tuiRequestSummary(Request{
+		Status: failed, WIPCommit: commit, WIPMessage: "private details",
+		RequestWorktreeOutcome: RequestWorktreeOutcome{Commits: &zero},
+	})
+	if summary.Status != failed || summary.WIPCommit != commit || summary.WIPMessage != "" ||
+		summary.Commits == nil || *summary.Commits != 0 {
+		t.Fatalf("request summary: %+v", summary)
+	}
+}

@@ -77,6 +77,12 @@ func workerCardState(data core.Snapshot, worker core.Worker, state workerState, 
 		}
 	}
 	if worker.Status == "ready" && !worker.Closed {
+		if recordedWIP(worker, latest) {
+			if info.requestNote != "" {
+				info.requestNote = partSeparator + info.requestNote
+			}
+			info.requestNote = "WIP saved" + info.requestNote
+		}
 		switch state {
 		case stateFailed:
 			info.outcome = "failed"
@@ -145,10 +151,15 @@ func readyStateWord(data core.Snapshot, worker core.Worker, word string) string 
 	if word == stateReady.label() && !latest.HasResult() && (worker.LatestRequestID != "" || len(worker.RequestIDs) > 0) {
 		word = "ready"
 	}
-	if worker.Role == writingRole && !worker.Commit.NoCommit() && core.RequestFinished(latest.Status) {
+	if worker.Role == writingRole && !worker.Commit.NoCommit() && core.RequestFinished(latest.Status) && !recordedWIP(worker, latest) {
 		switch {
 		case latest.Commits != nil && *latest.Commits == 0:
-			word = "no commit" + partSeparator + word
+			note := "no commit"
+			if latest.Status != "completed" {
+				// An older overview can report zero worker commits and omit a service WIP.
+				note = "no worker commit"
+			}
+			word = note + partSeparator + word
 		case latest.Commits == nil && latest.WorktreeOutcome == "unknown":
 			word = "commit unknown" + partSeparator + word
 		}
@@ -157,6 +168,19 @@ func readyStateWord(data core.Snapshot, worker core.Worker, word string) string 
 		return warning + partSeparator + word
 	}
 	return word
+}
+
+// recordedWIP describes the request's saved outcome. The worktree may have moved on.
+func recordedWIP(worker core.Worker, request core.Request) bool {
+	if worker.Role != writingRole || worker.Commit.NoCommit() || request.WIPCommit == "" {
+		return false
+	}
+	switch request.Status {
+	case "failed", "canceled", "interrupted":
+		return true
+	default:
+		return false
+	}
 }
 
 // A worker can be ready after its check failed. Keep the warning first
