@@ -141,6 +141,31 @@ func TestOlderStepFailureKeepsUnknownSandboxEvidence(t *testing.T) {
 	}
 }
 
+func TestOlderCompactStatusCannotEstablishTestStart(t *testing.T) {
+	const oldResult = `{"check":{"status":"passed"},"step_summary":{"failed_steps":1,"failures":[{"command":"gofmt -w candidate.go","exit_code":125,"reason":"Command denied by sandbox"}]}}`
+	client := clientForDirectory(t.TempDir(), coordinator)
+	calls := 0
+	client.http.Transport = autostartProbe(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method != http.MethodGet || req.URL.Path != "/v2/status/request_old" {
+			t.Fatalf("unexpected request %s %s", req.Method, req.URL.Path)
+		}
+		response := httptest.NewRecorder()
+		_, _ = response.WriteString(oldResult)
+		return response.Result(), nil
+	})
+	result, err := client.Status(t.Context(), "request_old", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := result.StepSummary
+	if calls != 1 || result.AckID != "" || result.Check == nil || result.Check.Status != "passed" ||
+		summary.LatestTest != nil || len(summary.Failures) != 1 || summary.Failures[0].TestStart != "" ||
+		summary.Failures[0].TestCheck != "" {
+		t.Fatalf("older service supplied no test start evidence: %+v", result)
+	}
+}
+
 func TestTextRepliesPreserveTheFirstLineWhenFindingsExhaustTheMetadataBudget(t *testing.T) {
 	const requestID = "request_failed"
 	const diagnostic = "The worker failed to finish."

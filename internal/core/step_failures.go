@@ -61,6 +61,8 @@ type StepFailure struct {
 	LikelySandbox   bool            `json:"likely_sandbox,omitempty"`
 	SandboxEvidence SandboxEvidence `json:"sandbox_evidence,omitempty"`
 	NextCheck       string          `json:"next_check,omitempty"`
+	TestStart       TestStart       `json:"test_start,omitempty"`
+	TestCheck       string          `json:"test_check,omitempty"`
 }
 
 // StepDiagnostic returns a diagnostic for a failed, explicitly refused or
@@ -79,6 +81,19 @@ func (r Request) StepDiagnostic(group ToolGroup) (diagnostic StepFailure, counte
 		LikelySandbox:   counted && evidence != SandboxNone,
 		SandboxEvidence: evidence,
 		NextCheck:       evidence.nextCheck(),
+	}
+	failure.TestCheck, failure.TestStart = testStartDiagnosis(group, evidence)
+	switch failure.TestStart {
+	case TestStartBlocked:
+		failure.Command = failure.TestCheck
+		failure.Reason = failure.TestCheck + " did not start. " + queueWriteReason
+		failure.SandboxEvidence = SandboxReported
+		failure.LikelySandbox = counted
+		failure.NextCheck = "Review the invocation and checkout, then run the test via the approved host queue."
+	case TestStartUnknown:
+		failure.Command = failure.TestCheck
+		failure.Reason = "Whether " + failure.TestCheck + " started is unknown."
+		failure.NextCheck = "Review the recorded step locally for evidence of test start before retrying."
 	}
 	if failure.Reason == "" && group.ExitCode == nil && group.Kind != "exec" {
 		failure.Reason = failureLine(group.Output)
@@ -174,6 +189,9 @@ func failureOutput(output string) (string, SandboxEvidence) {
 				return "It ended the command at the host sandbox's timeout.", SandboxNone
 			}
 		default:
+			if queueWriteReporter(line) != "" {
+				return queueWriteReason, SandboxReported
+			}
 			if strings.EqualFold(line, "Command denied by sandbox") {
 				return line, SandboxReported
 			}
