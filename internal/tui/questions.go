@@ -9,27 +9,31 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/jphwwu/better-orchestrator/internal/codex"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/worker"
 )
 
 type questionReview struct {
-	question   core.Question
-	workerID   string
-	requestID  string
-	answers    worker.QuestionAnswers
-	selected   map[int]bool
-	draft      draft
-	prompt     int
-	option     int
-	offset     int
-	submitting bool
-	err        error
+	questionTarget
+	question     core.Question
+	workerName   string
+	sessionLabel string
+	taskLabel    string
+	answers      worker.QuestionAnswers
+	selected     map[int]bool
+	draft        draft
+	prompt       int
+	option       int
+	offset       int
+	submitting   bool
+	err          error
 }
 
-type questionDraftKey struct {
+type questionTarget struct {
 	sessionID, workerID, requestID, questionID string
+	service                                    serviceIdentity
 }
 
 type questionAnswered struct {
@@ -57,13 +61,23 @@ func (m model) selectedQuestion() (attentionItem, bool) {
 func (m *model) openQuestion(requestID, questionID string) {
 	question, found := m.findQuestion(requestID, questionID)
 	if found && len(question.Prompts) != 0 && m.hasSelectedWorker() && m.decisionRequestMatches(m.data.Workers[m.selected], requestID) {
-		workerID := m.data.Workers[m.selected].ID
-		key := questionDraftKey{m.current, workerID, requestID, questionID}
-		m.question = m.questionDrafts[key]
-		delete(m.questionDrafts, key)
+		selectedWorker := m.data.Workers[m.selected]
+		target := questionTarget{sessionID: m.current, workerID: selectedWorker.ID, requestID: requestID,
+			questionID: questionID, service: m.currentService()}
+		m.question = m.questionDrafts[target]
+		delete(m.questionDrafts, target)
 		if m.question == nil || question.State != "pending" {
-			m.question = &questionReview{question: question, workerID: workerID, requestID: requestID,
-				answers: make(worker.QuestionAnswers)}
+			m.question = &questionReview{questionTarget: target, question: question, answers: make(worker.QuestionAnswers)}
+		}
+		m.question.workerName = selectedWorker.DisplayName()
+		m.question.sessionLabel = m.currentTabLabel("", "")
+		if tab, ok := m.currentTab(); ok && tab.info.Shared && selectedWorker.OwnerID != "" {
+			m.question.sessionLabel = core.NormalizeOwnerLabel(selectedWorker.OwnerID, selectedWorker.OwnerLabel)
+		}
+		m.question.taskLabel = ""
+		// The worker row may describe a different request in the queue.
+		if activity := selectedWorker.ListActivity; activity != nil && requestID != "" && activity.RequestID == requestID {
+			m.question.taskLabel = oneLine(activity.Task)
 		}
 		m.decisionExpired = ""
 	}
@@ -75,9 +89,9 @@ func (m *model) preserveQuestionDraft() {
 		return
 	}
 	if m.questionDrafts == nil {
-		m.questionDrafts = make(map[questionDraftKey]*questionReview)
+		m.questionDrafts = make(map[questionTarget]*questionReview)
 	}
-	m.questionDrafts[questionDraftKey{m.current, q.workerID, q.requestID, q.question.ID}] = q
+	m.questionDrafts[q.questionTarget] = q
 }
 
 func (m model) findQuestion(requestID, questionID string) (core.Question, bool) {
@@ -104,7 +118,12 @@ func (m *model) refreshQuestion() {
 	}
 
 	review := m.question
-	question, found := m.findQuestion(review.requestID, review.question.ID)
+	if !m.questionSessionMatches(review) {
+		m.question = nil
+		m.expireDecision("Session changed during a decision")
+		return
+	}
+	question, found := m.findQuestion(review.requestID, review.questionID)
 	if !found || (review.question.State == "pending" &&
 		(question.State != "pending" || !m.decisionRequestAvailable(review.workerID, review.requestID))) {
 		notice := "Question no longer pending"
@@ -114,6 +133,10 @@ func (m *model) refreshQuestion() {
 		m.question = nil
 		m.expireDecision(notice)
 	}
+}
+
+func (m model) questionSessionMatches(q *questionReview) bool {
+	return m.current == q.sessionID && m.currentService() == q.service
 }
 
 func questionOutcome(question core.Question) string {
@@ -305,9 +328,11 @@ func (m model) questionAction(action string) (tea.Model, tea.Cmd) {
 		m.question = nil
 		m.returnFromDecision()
 	case "pgup":
-		m.scrollQuestion(-m.reviewHeight())
+		_, height := m.questionViewport()
+		m.scrollQuestion(-height)
 	case "pgdown":
-		m.scrollQuestion(m.reviewHeight())
+		_, height := m.questionViewport()
+		m.scrollQuestion(height)
 	case "answer-question":
 		if q.question.State != "pending" {
 			return m, nil
@@ -348,14 +373,14 @@ func (m *model) answerQuestion() tea.Cmd {
 
 	q.submitting, q.err = true, nil
 	client, baseCtx := m.client, m.ctx
-	if client == nil {
+	if client == nil || !m.questionSessionMatches(q) {
 		q.submitting, q.err = false, errors.New("Session is unavailable")
 		return nil
 	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(baseCtx, 4*time.Second)
 		defer cancel()
-		err := client.AnswerQuestionForRequest(ctx, q.workerID, q.requestID, q.question.ID, q.answers)
+		err := client.AnswerQuestionForRequest(ctx, q.workerID, q.requestID, q.questionID, q.answers)
 		return questionAnswered{review: q, err: err}
 	}
 }
@@ -368,14 +393,14 @@ func (m *model) declineQuestion() tea.Cmd {
 
 	q.submitting, q.err = true, nil
 	client, baseCtx := m.client, m.ctx
-	if client == nil {
+	if client == nil || !m.questionSessionMatches(q) {
 		q.submitting, q.err = false, errors.New("Session is unavailable")
 		return nil
 	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(baseCtx, 4*time.Second)
 		defer cancel()
-		err := client.DeclineQuestionForRequest(ctx, q.workerID, q.requestID, q.question.ID)
+		err := client.DeclineQuestionForRequest(ctx, q.workerID, q.requestID, q.questionID)
 		return questionDeclined{review: q, err: err}
 	}
 }
@@ -493,11 +518,42 @@ func questionHint(prompt codex.QuestionPrompt) string {
 	return strings.ToUpper(hint[:1]) + hint[1:]
 }
 
+func (m model) questionTitle(width int) string {
+	const title = "Worker question"
+	room := max(0, boxTitleRoom(width)-len(title)-2*lipgloss.Width(partSeparator))
+	nameWidth := min(room/2, lipgloss.Width(oneLine(m.question.workerName)))
+	if task := fitWorkerName(m.question.taskLabel, room-nameWidth); task != "" {
+		return m.decisionTitle(title, width-lipgloss.Width(partSeparator+task)) + partSeparator + task
+	}
+	return m.decisionTitle(title, width)
+}
+
+// Reserve two rows for the prompt and answer when the frame has room for both.
+func (m model) questionViewport() (target []string, height int) {
+	s, q := m.theme(), m.question
+	body := m.geometry().body
+	width := max(1, body.w-4)
+	session := "Session " + oneLine(q.sessionID)
+	if label := fitWorkerName(q.sessionLabel, width/2); label != "" && label != q.sessionID {
+		session += " · " + label
+	}
+	contentHeight := max(1, body.h-2)
+	targetRoom := max(0, contentHeight-2)
+	for _, text := range []string{session, "Request " + oneLine(q.requestID), "Question " + oneLine(q.questionID)} {
+		lines := wrapStyled(text, width, s.muted)
+		if len(target)+len(lines) > targetRoom {
+			break
+		}
+		target = append(target, lines...)
+	}
+	return target, contentHeight - len(target)
+}
+
 func (m model) questionBody() []string {
+	body, height := m.questionViewport()
 	lines := m.questionLines()
-	start := min(m.question.offset, max(0, len(lines)-m.reviewHeight()))
-	end := min(len(lines), start+m.reviewHeight())
-	body := make([]string, 0, end-start)
+	start := min(m.question.offset, max(0, len(lines)-height))
+	end := min(len(lines), start+height)
 	for _, line := range lines[start:end] {
 		body = append(body, line.text)
 	}
@@ -516,19 +572,22 @@ func (m *model) revealQuestionLine(index int) {
 	if index < 0 {
 		return
 	}
-	m.question.offset = min(index, max(m.question.offset, index-m.reviewHeight()+1))
+	_, height := m.questionViewport()
+	m.question.offset = min(index, max(m.question.offset, index-height+1))
 }
 
 func (m *model) scrollQuestion(lines int) {
 	q := m.question
-	q.offset = min(max(0, q.offset+lines), max(0, len(m.questionLines())-m.reviewHeight()))
+	_, height := m.questionViewport()
+	q.offset = min(max(0, q.offset+lines), max(0, len(m.questionLines())-height))
 }
 
 func (m model) clickQuestion(y int) (tea.Model, tea.Cmd) {
 	lines := m.questionLines()
-	offset := min(m.question.offset, max(0, len(lines)-m.reviewHeight()))
-	index := offset + y - m.geometry().body.y - 1
-	if index >= offset && index < min(len(lines), offset+m.reviewHeight()) && lines[index].option >= 0 && !m.question.submitting {
+	target, height := m.questionViewport()
+	offset := min(m.question.offset, max(0, len(lines)-height))
+	index := offset + y - m.geometry().body.y - 1 - len(target)
+	if index >= offset && index < min(len(lines), offset+height) && lines[index].option >= 0 && !m.question.submitting {
 		m.chooseQuestionOption(lines[index].option)
 	}
 
