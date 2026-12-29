@@ -22,7 +22,9 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `Ctrl+A` | Open or close the Quotas view: what is left of every plan and balance. |
 | `F12` | Switch repository scope. |
 | `Ctrl+K` | Cancel current and queued work, after asking: Enter cancels, any other key keeps it. |
-| `Ctrl+B` (or `Alt+I`) | Interrupt and send: stop the running request and start the typed message at once, ahead of queued ones. Enter queues it instead. Shown disabled for a worker whose runtime ended its session at an earlier cancel. `Alt+I` needs Option as Meta on a Mac; `Ctrl+B` works in every terminal except inside tmux, whose default prefix it is. |
+| `Enter` | Queue your message or start a follow-up on an idle worker. |
+| `Ctrl+J` | Insert a line break in a message. |
+| `Ctrl+B` (or `Alt+I`) | Interrupt and send. Enter confirms stopping the running request and starting the typed message ahead of queued ones. Esc keeps the draft and the running request. Shown disabled for a worker whose runtime ended its session at an earlier cancel. `Alt+I` needs Option as Meta on a Mac; `Ctrl+B` works in every terminal except inside tmux, whose default prefix it is. |
 | `Ctrl+S` (or `Alt+N`) | Send now: put the typed message into the running turn, which goes on. Shown disabled for a runtime that cannot take a message mid-turn. `Alt+N` needs Option as Meta on a Mac; `Ctrl+S` works in every terminal. |
 | `Ctrl+R` | Retry a failed request; in the model picker of a working worker, restart its request now (after a confirmation). |
 | `Ctrl+E` | Show worker details. |
@@ -41,7 +43,6 @@ For the first tour see [getting started](getting-started.md). A [worker](../GLOS
 | `Tab` | Next session. |
 | `Shift+Tab` | Previous session. |
 | `?` | All keys, when the input is empty. |
-| `Enter` | Send a message. |
 
 ## Commands
 

@@ -215,7 +215,7 @@ func (m model) archiveAction(action string) (tea.Model, tea.Cmd) {
 
 func (m model) archiveTitle() string {
 	if m.archive.reading {
-		return "Archived conversation · " + m.archive.workers[m.archive.selected].Worker.DisplayName()
+		return "Archived conversation · read only · " + m.archive.workers[m.archive.selected].Worker.DisplayName()
 	}
 
 	return "Worker archive"

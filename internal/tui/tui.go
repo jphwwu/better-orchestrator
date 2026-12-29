@@ -87,26 +87,26 @@ type model struct {
 	conversation       *conversationWatch
 	// attention connects the TUI to every service so they leave worker
 	// notifications to it; terminal receives the notification sequences.
-	attention     *attentionWatches
-	terminal      io.Writer
-	client        *local.Client
-	data          core.Snapshot
-	liveView      *local.SnapshotView
-	liveRefresh   liveRefresh
-	frame         *terminalFrame
-	historyCache  *liveHistoryCache
-	unchangedUI   bool
-	err           error
-	selected      int
-	offset        int
-	width         int
-	height        int
-	drafts        map[string]draft
-	cancellations map[string]cancellation
+	attention    *attentionWatches
+	terminal     io.Writer
+	client       *local.Client
+	data         core.Snapshot
+	liveView     *local.SnapshotView
+	liveRefresh  liveRefresh
+	frame        *terminalFrame
+	historyCache *liveHistoryCache
+	unchangedUI  bool
+	err          error
+	selected     int
+	offset       int
+	width        int
+	height       int
+	messageSession
+	otherMessages  map[string]messageSession
+	composerPaused bool
 
 	githubPRSelections map[string]string
 
-	closingWorkers    map[string]bool
 	closeConfirmation *closeConfirmation
 	archive           *archiveView
 	quotas            *quotasView
@@ -258,8 +258,8 @@ func newTerminalModel(ctx context.Context) model {
 	return model{
 		keys: currentNotation(),
 		ctx:  ctx, width: 80, height: 24,
-		drafts: make(map[string]draft), cancellations: make(map[string]cancellation),
-		focusedGroups: make(map[string]toolGroupKey), expandedGroups: make(map[toolGroupKey]bool),
+		messageSession: newMessageSession(),
+		focusedGroups:  make(map[string]toolGroupKey), expandedGroups: make(map[toolGroupKey]bool),
 		markdown: newMarkdownCache(),
 	}
 }
@@ -363,6 +363,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.unchangedUI = false
 	next, cmd := m.update(msg)
 	updated := next.(model)
+	// A refresh can move the selection under the user's fingers. Require
+	// deliberate focus before accepting more text or a delivery key.
+	before, after := m.refreshTarget(), updated.refreshTarget()
+	if before.session != after.session || before.worker != after.worker {
+		_, key := msg.(tea.KeyMsg)
+		_, click := msg.(tea.MouseMsg)
+		filterChanged := m.inboxNeedsReading != updated.inboxNeedsReading || m.scopeActive() != updated.scopeActive()
+		if (key || click) && !filterChanged {
+			updated.composerPaused = false
+		} else if before.worker != "" && (len(m.drafts[before.worker].text) > 0 || len(updated.drafts[after.worker].text) > 0) {
+			updated.composerPaused = true
+		}
+	}
 	notice := updated.attentionNotice
 	updated.showNextClosureNotice()
 	if !updated.unchangedUI || updated.attentionNotice != notice {
@@ -370,7 +383,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	updated.unchangedUI = updated.unchangedUI && updated.attentionNotice == notice
 	var refresh tea.Cmd
-	if m.refreshTarget() != updated.refreshTarget() && (updated.liveView != nil || m.liveRefresh.cancel != nil) {
+	if before != after && (updated.liveView != nil || m.liveRefresh.cancel != nil) {
 		refresh = updated.startRefresh()
 	}
 	watch := updated.updateConversationWatch()
@@ -686,6 +699,7 @@ func (m *model) switchSession(id string) {
 		}
 		m.tabSelections[m.current] = selection
 	}
+	m.switchMessages(id)
 	m.current, m.client, m.err, m.liveView = id, nil, nil, nil
 	m.sessionEmpty = false
 	m.clearConversationChecks()
@@ -767,6 +781,9 @@ var mainKeyActions = map[string]string{
 }
 
 func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Paste && msg.Type != tea.KeyRunes && msg.Type != tea.KeySpace {
+		return m, nil
+	}
 	if msg.String() == "ctrl+q" && !msg.Paste {
 		return m.toggleMouse()
 	}
@@ -825,6 +842,7 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if key == "esc" && m.decisionExpired != "" && m.question == nil && m.review == nil && m.changes == nil {
 		m.decisionExpired = ""
+		m.composerPaused = false
 		return m, nil
 	}
 	switch key {
@@ -880,6 +898,10 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if key == "esc" && !msg.Paste && m.composerPaused {
+		m.composerPaused = false
+		return m, nil
+	}
 	if key == "ctrl+p" && !msg.Paste && m.setupShown() {
 		preview := m.directPreviewLines()
 		return m, m.copyText(directPreviewLabel, preview[0]+"; "+strings.Join(preview[1:], " "))
@@ -1120,10 +1142,10 @@ func (m model) trigger(action string) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 	case "interrupt-send":
-		cmd := m.interruptDraft()
-		return m, cmd
+		m.askInterrupt(m.data.Workers[m.selected])
+		return m, nil
 	case "send-now":
-		cmd := m.sendNowDraft()
+		cmd := m.sendDraft(m.data.Workers[m.selected].ID, core.DeliveryNow)
 		return m, cmd
 	case "up":
 		m.moveListSelection(-1)

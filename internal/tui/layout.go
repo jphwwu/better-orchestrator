@@ -138,6 +138,12 @@ func (m model) composerRows() int {
 	}
 	draft := m.drafts[m.data.Workers[m.selected].ID]
 	rows := 1
+	if m.fullComposer() {
+		rows += 2 // recipient and delivery choices
+		if slices.Contains(draft.text, '\n') {
+			rows++
+		}
+	}
 	if draft.notice != "" {
 		rows++
 	}
@@ -320,6 +326,14 @@ func (m model) screenFooterButtons() []button {
 	s := m.theme()
 
 	quit := button{key: m.keys.ctrl("C"), label: "quit", action: "quit"}
+	if m.closeConfirmation != nil && m.closeConfirmation.interrupt != nil {
+		// As for a section close, a second click must never confirm.
+		back := button{key: "Esc", label: "back", action: "esc"}
+		if !m.interruptStillApplies(m.closeConfirmation.interrupt) {
+			return []button{back}
+		}
+		return []button{{key: "Enter", label: "interrupt & send", style: s.deny}, back}
+	}
 	if m.closeConfirmation != nil && m.closeConfirmation.cancel {
 		return []button{
 			{key: "Enter", label: "cancel worker", action: "confirm-cancel", style: s.deny},

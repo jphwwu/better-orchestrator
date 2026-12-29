@@ -122,12 +122,23 @@ func (c *Client) WaitForWorktree(ctx context.Context, workerID string) (core.Rea
 	return call[core.ReadyWorktree](ctx, c, http.MethodGet, "/workers/"+url.PathEscape(workerID)+"/wait-worktree", nil)
 }
 
+// Keep the precondition on the existing user submit route. Its strict
+// decoder makes an older service refuse before applying any delivery.
+type userSubmission struct {
+	core.SubmitInput
+	Expected *core.MessageTarget `json:"if_target,omitempty"`
+}
+
 func (c *Client) Submit(ctx context.Context, input core.SubmitInput) (core.Receipt, error) {
 	path := "/requests"
 	if input.Reviewer.MayReview(input.Profile, input.NoReview, input.Task) {
 		path = "/v3/requests"
 	}
-	receipt, err := c.submit(ctx, path, input)
+	var body any = input
+	if c.actor == user && input.MessageTarget != nil {
+		body = userSubmission{SubmitInput: input, Expected: input.MessageTarget}
+	}
+	receipt, err := c.submit(ctx, path, body)
 	if c.actor == user && input.Delivery == core.DeliveryNow && input.SubmissionID != "" {
 		var response httpResponseError
 		if errors.As(err, &response) && response.status == http.StatusBadRequest &&
@@ -610,7 +621,7 @@ var newerValueRefusals = []string{`unknown delivery "now"`}
 func newerFieldRefused(message string) bool {
 	for _, refusal := range strings.Split(message, `json: unknown field "`)[1:] {
 		field, _, found := strings.Cut(refusal, `"`)
-		if found && (field == "delivery" || core.StartOptionNeedsServiceUpdate(field)) {
+		if found && (field == "delivery" || field == "if_target" || core.StartOptionNeedsServiceUpdate(field)) {
 			return true
 		}
 	}

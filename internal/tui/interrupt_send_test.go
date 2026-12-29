@@ -13,10 +13,11 @@ import (
 var interruptKey = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}, Alt: true}
 
 func TestInterruptAndSendSendsTheDraftWithTheInterruptDelivery(t *testing.T) {
-	m := testModel(120, 30)
+	m := activeMessageModel(t, 120, 30)
 	m = typeText(m, "stop and do this")
 
 	m, cmd := keyOf(m, interruptKey)
+	m, cmd = confirmDraftForTest(t, m, cmd)
 	if cmd == nil || !m.drafts["w1"].pending {
 		t.Fatalf("Alt+I did not send the draft: pending %v, cmd %v", m.drafts["w1"].pending, cmd)
 	}
@@ -40,16 +41,20 @@ func TestBareLineFeedAndEnterDoNotInterrupt(t *testing.T) {
 }
 
 func TestInterruptAndSendNeedsATextAndNoSendInFlight(t *testing.T) {
-	m := testModel(120, 30)
+	m := activeMessageModel(t, 120, 30)
 	m, cmd := keyOf(m, interruptKey)
 	if cmd != nil || m.drafts["w1"].pending {
 		t.Fatal("Alt+I sent an empty draft")
 	}
 
 	m = typeText(m, "hello")
-	m, _ = keyOf(m, interruptKey)
-	_, cmd = keyOf(m, interruptKey)
-	if cmd != nil {
+	m, cmd = keyOf(m, interruptKey)
+	m, cmd = confirmDraftForTest(t, m, cmd)
+	if cmd == nil || !m.drafts["w1"].pending {
+		t.Fatal("the first send is not pending")
+	}
+	m, cmd = keyOf(m, interruptKey)
+	if cmd != nil || m.closeConfirmation != nil {
 		t.Fatal("Alt+I sent a draft whose send is still pending")
 	}
 }

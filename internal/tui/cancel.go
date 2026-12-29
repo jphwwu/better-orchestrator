@@ -17,9 +17,10 @@ type cancellation struct {
 }
 
 type canceledMessage struct {
-	workerID     string
-	requestCount int
-	err          error
+	sessionID  string
+	workerID   string
+	requestIDs []string
+	err        error
 }
 
 // askCancelSelected is what Ctrl+K, the footer's cancel button and the key
@@ -104,6 +105,9 @@ func (m model) isStarting(workerID string) bool {
 }
 
 func (m model) closeConfirmationTitle() string {
+	if m.closeConfirmation.interrupt != nil {
+		return "Confirm interrupt and send"
+	}
 	if m.closeConfirmation.cancel {
 		return "Confirm cancel"
 	}
@@ -143,10 +147,10 @@ func (m *model) cancelWorkerByID(workerID string) tea.Cmd {
 		return nil
 	}
 
-	return m.cancelWork(workerID, m.client)
+	return m.cancelWork(m.current, workerID, m.client)
 }
 
-func (m model) cancelWork(workerID string, client *local.Client) tea.Cmd {
+func (m model) cancelWork(sessionID, workerID string, client *local.Client) tea.Cmd {
 	return func() tea.Msg {
 		// The answer waits for the runtime to stop and the WIP commit.
 		const requestTimeout = 40 * time.Second
@@ -154,25 +158,59 @@ func (m model) cancelWork(workerID string, client *local.Client) tea.Cmd {
 		defer cancel()
 
 		result, err := client.Cancel(ctx, workerID, core.CancelOptions{})
-		return canceledMessage{workerID: workerID, requestCount: len(result.RequestIDs), err: err}
+		if err == nil && result.WorkerID != workerID {
+			err = fmt.Errorf("cancellation unconfirmed for %s", workerID)
+		}
+		return canceledMessage{sessionID: sessionID, workerID: workerID, requestIDs: result.RequestIDs, err: err}
 	}
 }
 
 func (m *model) finishCancellation(msg canceledMessage) tea.Cmd {
-	pending := m.cancellations[msg.workerID]
-	delete(m.cancellations, msg.workerID)
+	messages := m.messagesFor(msg.sessionID)
+	pending, ok := messages.cancellations[msg.workerID]
+	if !ok {
+		return nil
+	}
+	delete(messages.cancellations, msg.workerID)
 	if msg.err != nil {
-		draft := m.drafts[msg.workerID]
+		draft := messages.drafts[msg.workerID]
 		draft.err = msg.err
-		m.drafts[msg.workerID] = draft
+		messages.drafts[msg.workerID] = draft
 		return nil
 	}
 
+	if msg.sessionID != m.current {
+		return nil
+	}
 	if pending.sendAfter {
-		return m.sendDraft(msg.workerID, "")
+		// The receipt can beat the next snapshot. Accept only the expected
+		// transition to idle, even if a different request has already begun.
+		d := m.drafts[msg.workerID]
+		if d.target == nil || !m.hasSelectedWorker() || m.data.Workers[m.selected].ID != msg.workerID {
+			return nil
+		}
+		expected := *d.target
+		if expected.Active != "" && !slices.Contains(msg.requestIDs, expected.Active) {
+			m.attentionNotice = "Cancellation unconfirmed · Draft kept"
+			return nil
+		}
+		expected.Status, expected.Active = "ready", ""
+		current := m.messageTarget(m.data.Workers[m.selected])
+		stopping := expected
+		stopping.Status = "canceling"
+		if current != *d.target && current != expected && current != stopping {
+			m.attentionNotice = "Target changed · Draft kept"
+			return nil
+		}
+		d.target = &current
+		m.drafts[msg.workerID] = d
+		if _, ok := m.checkedDraft(msg.workerID, ""); ok {
+			return m.submitDraft(expected, "")
+		}
+		return nil
 	}
 
-	if msg.requestCount == 0 && len(m.data.Workers) > 0 && m.data.Workers[m.selected].ID == msg.workerID {
+	if len(msg.requestIDs) == 0 && len(m.data.Workers) > 0 && m.data.Workers[m.selected].ID == msg.workerID {
 		m.attentionNotice = "No active or queued requests"
 	}
 

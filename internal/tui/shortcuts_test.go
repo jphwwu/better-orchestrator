@@ -62,7 +62,7 @@ func TestCancelIdleWorkerReportsNoPendingRequests(t *testing.T) {
 	m.selectWorker(1)
 	m = shortcut(m, tea.KeyCtrlK)
 
-	next, _ := m.Update(canceledMessage{workerID: "w2"})
+	next, _ := m.Update(canceledMessage{sessionID: m.current, workerID: "w2"})
 	find(t, next.(model), "No active or queued requests")
 }
 

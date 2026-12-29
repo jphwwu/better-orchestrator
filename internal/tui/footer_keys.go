@@ -189,12 +189,17 @@ func (m model) draftDeliveryButtons() []button {
 	if !m.hasSelectedWorker() || m.decisionExpired != "" {
 		return nil
 	}
-	worker := m.data.Workers[m.selected]
+	worker := deliveryOptions(m.data.Workers[m.selected])
 	draft := m.drafts[worker.ID]
-	if draft.pending || strings.TrimSpace(string(draft.text)) == "" {
+	if draft.pending || strings.TrimSpace(string(draft.text)) == "" || m.messageUnavailable(worker) != "" ||
+		draft.unconfirmedText() {
 		return nil
 	}
 	send := button{key: "Enter", label: "send", action: "send", compact: true}
+	if _, canceling := m.cancellations[worker.ID]; canceling {
+		send.label = "send after cancel"
+		return []button{send}
+	}
 	if !knownStatus(worker.Status) {
 		send.label = "queue"
 		return []button{send}

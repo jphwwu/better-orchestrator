@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -201,6 +202,9 @@ func (m model) summaryLine(key toolGroupKey, request core.Request, selectedMCPSe
 // summary line of a finished request, and its tool groups unless the summary
 // is folded. A request that is still open shows its groups only.
 func (m model) addToolGroups(view *historyView, worker core.Worker, requestID string, request core.Request, focus toolGroupKey, width int) {
+	if loss := request.ContextLoss; loss != nil {
+		view.add(lineTarget{}, wrapStyled("Context lost · Check the interrupted task "+oneLine(loss.ResendRequestID), width, m.theme().warning)...)
+	}
 	finished := m.hasSummary(requestID, request)
 	if finished {
 		key := summaryKey(worker.ID, requestID)
@@ -210,6 +214,11 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 
 		view.add(lineTarget{group: key}, m.summaryLine(key, request, worker.MCPServers, worker.Runtime, focus == key, width))
 		if !m.expandedGroups[key] {
+			for _, message := range request.SentNow {
+				if message.Sender == core.User {
+					view.add(lineTarget{}, wrapStyled(userMessageLabel(message)+" · "+clean(message.Text), width, m.theme().text)...)
+				}
+			}
 			return
 		}
 	}
@@ -230,6 +239,9 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 		}
 
 		group := *entry.tool
+		if message, ok := userMessageStep(request, group); ok {
+			group.Kind = userMessageLabel(message)
+		}
 		if group.Status == "declined" && group.ItemID != "" && slices.ContainsFunc(request.Approvals, func(approval core.Approval) bool {
 			return approval.ItemID == group.ItemID && isGrantedCodexEscalation(worker.Runtime, approval)
 		}) {
@@ -239,6 +251,28 @@ func (m model) addToolGroups(view *historyView, worker core.Worker, requestID st
 
 		view.add(target, m.groupLines(entry.key, request, group, width)...)
 	}
+}
+
+// The service numbers these steps within the request. Text alone cannot
+// distinguish two readers sending the same instruction.
+func userMessageStep(request core.Request, group core.ToolGroup) (core.SentNowMessage, bool) {
+	suffix, ok := strings.CutPrefix(group.ItemID, "sent-now-")
+	if !ok || group.Kind != "message sent now" || group.TurnID != "" {
+		return core.SentNowMessage{}, false
+	}
+	n, err := strconv.Atoi(suffix)
+	if err != nil || n < 1 || n > len(request.SentNow) {
+		return core.SentNowMessage{}, false
+	}
+	message := request.SentNow[n-1]
+	return message, message.Sender == core.User && message.Text == group.Call
+}
+
+func userMessageLabel(message core.SentNowMessage) string {
+	if message.ConfirmedLate {
+		return "User · confirmed late"
+	}
+	return "User · confirmed"
 }
 
 // requestDuration is how long a request ran, such as "52s" or "2m 10s". It is

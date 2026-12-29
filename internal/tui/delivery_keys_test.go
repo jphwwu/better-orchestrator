@@ -26,9 +26,12 @@ func TestSendNowAndInterruptWorkWithoutOptionAsMeta(t *testing.T) {
 	}
 
 	for _, key := range []tea.KeyMsg{ctrlSendNowKey, ctrlInterruptKey} {
-		m := testModel(160, 30)
+		m := activeMessageModel(t, 160, 30)
 		m = typeText(m, "also check the tests")
 		m, cmd := keyOf(m, key)
+		if key.String() == ctrlInterruptKey.String() || key.String() == interruptKey.String() {
+			m, cmd = confirmDraftForTest(t, m, cmd)
+		}
 		if cmd == nil || !m.drafts["w1"].pending {
 			t.Fatalf("%s did not send the draft", key)
 		}
@@ -71,10 +74,13 @@ func TestComposerHintOfAWorkingWorkerNamesEveryWayToSend(t *testing.T) {
 // the same keys, so they have to send from there too.
 func TestSendNowAndInterruptSendFromTheInbox(t *testing.T) {
 	for _, key := range []tea.KeyMsg{ctrlSendNowKey, ctrlInterruptKey, sendNowKey, interruptKey} {
-		m := testModel(160, 30)
+		m := activeMessageModel(t, 160, 30)
 		m.inboxOpen = true
 		m = typeText(m, "also check the tests")
 		m, cmd := keyOf(m, key)
+		if key.String() == ctrlInterruptKey.String() || key.String() == interruptKey.String() {
+			m, cmd = confirmDraftForTest(t, m, cmd)
+		}
 		if cmd == nil || !m.drafts["w1"].pending {
 			t.Errorf("%s did not send the draft from the Inbox", key)
 		}

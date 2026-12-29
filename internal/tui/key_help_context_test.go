@@ -144,7 +144,7 @@ func TestKeyHelpSaysWhichSendPathsAreAvailableNow(t *testing.T) {
 		{"awaiting approval", pendingApproval,
 			"Now: queues", "Now: available", "Now: available"},
 		{"idle", func(m model) model { m.selectWorker(1); return m },
-			"Now: sends at once", "Now: sends like Enter", "Now: sends like Enter"},
+			"Now: sends at once", "Now: locked (idle)", "Now: locked (idle)"},
 		{"runtime without send now and interrupt", func(m model) model {
 			m.data.Workers[0].SendNowUnavailable = "no steering"
 			m.data.Workers[0].InterruptUnavailable = "a stop ends the session"

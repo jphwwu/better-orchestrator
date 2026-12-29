@@ -22,8 +22,8 @@ func testModel(width, height int) model {
 	exit := 0
 	m := model{
 		ctx: context.Background(), width: width, height: height, discovered: true,
-		drafts: make(map[string]draft), cancellations: make(map[string]cancellation),
-		focusedGroups: make(map[string]toolGroupKey), expandedGroups: make(map[toolGroupKey]bool),
+		messageSession: newMessageSession(),
+		focusedGroups:  make(map[string]toolGroupKey), expandedGroups: make(map[toolGroupKey]bool),
 		sessions: []sessionTab{
 			{info: local.SessionInfo{ID: "a", Label: "better-orchestrator"}, working: 1},
 			{info: local.SessionInfo{ID: "b", Label: "website"}, approvals: 2},

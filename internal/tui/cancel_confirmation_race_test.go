@@ -27,6 +27,7 @@ func TestCancelAsksForAPendingSubmittedDraftAndStaysOpenWhileItSends(t *testing.
 func TestEnterRightAfterTheDialogClosedItselfDoesNotSendTheDraft(t *testing.T) {
 	now := time.Now()
 	m := testModel(120, 30)
+	m.client, _ = recordingClient(t)
 	m.clock = func() time.Time { return now }
 	m = typeText(m, "hello")
 	m, _ = keyOf(m, tea.KeyMsg{Type: tea.KeyCtrlK})
@@ -52,9 +53,13 @@ func TestEnterRightAfterTheDialogClosedItselfDoesNotSendTheDraft(t *testing.T) {
 	}
 
 	now = now.Add(time.Second)
-	m, _ = keyOf(m, tea.KeyMsg{Type: tea.KeyEnter})
-	if !m.drafts["w1"].pending {
-		t.Fatal("Enter a second later no longer sends the draft")
+	m, cmd = keyOf(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil || m.drafts["w1"].pending || m.attentionNotice == "" {
+		t.Fatal("the queue became an immediate follow-up without warning")
+	}
+	m, cmd = keyOf(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || !m.drafts["w1"].pending {
+		t.Fatal("Enter after checking the new target no longer sends the draft")
 	}
 }
 

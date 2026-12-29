@@ -27,7 +27,7 @@ func footerButton(m model, action string) (button, bool) {
 }
 
 func TestSendNowSendsTheDraftIntoTheRunningTurn(t *testing.T) {
-	m := testModel(120, 30)
+	m := activeMessageModel(t, 120, 30)
 	if mainKeyActions[sendNowKey.String()] != "send-now" {
 		t.Fatalf("Alt+N is bound to %q", mainKeyActions[sendNowKey.String()])
 	}
@@ -72,7 +72,7 @@ func TestSendNowWaitsForNothingOnAnIdleWorker(t *testing.T) {
 }
 
 func TestSendNowWaitsForConfirmationNearTheServiceDeadline(t *testing.T) {
-	m := testModel(120, 30)
+	m := activeMessageModel(t, 120, 30)
 	m.ctx = t.Context()
 	m.client = userSocketClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var input core.SubmitInput
@@ -107,7 +107,7 @@ func TestSendNowWaitsForConfirmationNearTheServiceDeadline(t *testing.T) {
 // The TUI waits for a confirmation that comes later than one window.
 func TestSendNowWaitsForAConfirmationLaterThanOneWindow(t *testing.T) {
 	t.Parallel()
-	m := testModel(120, 30)
+	m := activeMessageModel(t, 120, 30)
 	m.ctx = t.Context()
 	m.client = userSocketClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Read the body, so that the server notices a client that gives up.
@@ -134,7 +134,7 @@ func TestSendNowWaitsForAConfirmationLaterThanOneWindow(t *testing.T) {
 // A lost answer leaves the outcome open: the draft stays and the TUI does
 // not send it again by itself.
 func TestSendNowWithoutAnAnswerKeepsTheDraftAndDoesNotSendAgain(t *testing.T) {
-	m := testModel(120, 30)
+	m := activeMessageModel(t, 120, 30)
 	m.ctx = t.Context()
 	var sent atomic.Int32
 	m.client = userSocketClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -160,10 +160,14 @@ func TestSendNowWithoutAnAnswerKeepsTheDraftAndDoesNotSendAgain(t *testing.T) {
 }
 
 func TestSendNowKeepsAmbiguousDraftsUntilTheirOwnConfirmation(t *testing.T) {
-	m := testModel(120, 30)
+	m := activeMessageModel(t, 120, 30)
 	m = typeText(m, "check the tests")
 	m, _ = keyOf(m, sendNowKey)
 	first := m.drafts["w1"].submission
+	m.data.Workers[1].Status = "working"
+	other := m.data.Requests["r3"]
+	other.Status = "working"
+	m.data.Requests["r3"] = other
 	m.selectWorker(1)
 	m = typeText(m, "check the tests")
 	m, _ = keyOf(m, sendNowKey)
@@ -206,7 +210,7 @@ func TestSendNowKeepsTheDraftAfterRefusalOnEitherServiceVersion(t *testing.T) {
 		"only the coordinating agent can supply a submission ID",
 	} {
 		t.Run(response, func(t *testing.T) {
-			m := testModel(120, 30)
+			m := activeMessageModel(t, 120, 30)
 			m.ctx = t.Context()
 			m.client = userSocketClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusBadRequest)
