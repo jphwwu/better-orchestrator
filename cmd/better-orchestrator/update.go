@@ -16,6 +16,10 @@ func updateFlags() (*flag.FlagSet, *bool) {
 }
 
 func runUpdate(ctx context.Context, args []string, out io.Writer) error {
+	// The updater runs this on the installed executable after service readiness.
+	if len(args) == 1 && args[0] == "--sync-skill" {
+		return syncSkill(out)
+	}
 	flags, wait := updateFlags()
 	if err := flags.Parse(args); err != nil {
 		return err

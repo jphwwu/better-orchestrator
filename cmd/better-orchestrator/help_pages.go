@@ -1138,9 +1138,16 @@ Private session
 		guide:    coordinatingHelp,
 	},
 	"update": {
-		summary:     "Install the newest main build and restart the idle shared service.",
-		usage:       []string{"update [--wait]"},
-		description: "Install main with GOPROXY=direct go install. The update prints both builds and, for each client with a registration (Claude Code, Codex, Copilot CLI), how to load the new tools. A busy shared service causes exit code 2.",
+		summary: "Install the newest main build and restart the idle shared service.",
+		usage:   []string{"update [--wait]"},
+		description: `Install main with GOPROXY=direct go install. The update prints both builds
+and tells each registered client how to load the new tools. A busy shared
+service causes exit code 2.
+
+After confirming the service, refresh installed public use-better-orchestrator
+skills for Codex and Claude Code from the installed build. Skip missing files,
+custom copies, links and Git checkouts. Update linked clones yourself.
+Run update again after upgrading from an older updater without this step.`,
 		options: `Service
   --wait   Wait up to two hours for shared workers to finish.`,
 		examples: []string{"update", "update --wait"},

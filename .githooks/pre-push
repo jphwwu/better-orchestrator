@@ -1,15 +1,15 @@
 #!/bin/bash
-# Run scripts/check.sh before a push that changes Go code, go.mod, go.sum or
-# test data. Pushes of tickets and docs only go through at once, and so does a
+# Run scripts/check.sh before a push that changes Go code, go.mod, go.sum,
+# the embedded skill or test data. Pushes of tickets and docs only go through at once, and so does a
 # tree that passed the full check within the last day.
 #
 # The check runs on the working tree, so the pushed commit must be HEAD and the
-# tree must hold no other changes to Go code.
+# tree must hold no other changes to those inputs.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 zero=0000000000000000000000000000000000000000
-code='(\.go$|^go\.(mod|sum)$|(^|/)testdata/)'
+code='(\.go$|^go\.(mod|sum)$|(^|/)testdata/|^skills/use-better-orchestrator/SKILL[.]md$)'
 needs_check=false
 
 while read -r _local_ref local_sha _remote_ref remote_sha; do
@@ -40,7 +40,7 @@ if ! $needs_check; then
 fi
 
 if git status --porcelain -uall | cut -c4- | grep -Eq "$code"; then
-	echo "pre-push: uncommitted changes to Go code; commit or remove them, so scripts/check.sh tests what is pushed" >&2
+	echo "pre-push: uncommitted changes to build or test inputs; commit or remove them, so scripts/check.sh tests what is pushed" >&2
 	exit 1
 fi
 

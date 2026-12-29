@@ -124,7 +124,8 @@ func TestGoUpdateResumesPendingReadiness(t *testing.T) {
 	executable := filepath.Join(dir, "installed")
 	candidate := filepath.Join(dir, "candidate")
 	writeUpdateFixture(t, executable, "old")
-	writeUpdateFixture(t, candidate, "new")
+	// The installed fixture must answer the post-confirmation skill check.
+	writeUpdateFixture(t, candidate, "#!/bin/sh\n[ \"$*\" = \"update --sync-skill\" ]\n")
 	build := buildinfo.Build{Version: "v2"}
 	_, err := activateInstalledBuild(dir, candidate, goServiceUpdate{Executable: executable, Build: build}, func() (ServiceIdentity, error) {
 		return ServiceIdentity{}, context.DeadlineExceeded

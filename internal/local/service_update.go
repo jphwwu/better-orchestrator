@@ -68,6 +68,21 @@ func updateGoInstallation(ctx context.Context, dir, executable string, wait bool
 	}
 	defer lock.Close()
 
+	if err := updateService(ctx, dir, executable, wait, readinessLimit, out, harnesses); err != nil {
+		return err
+	}
+	// Keep the update lock through the skill check. The updater may be an
+	// older build, and a repeat may have confirmed an earlier installation.
+	command := exec.CommandContext(ctx, executable, "update", "--sync-skill")
+	command.Stdout, command.Stderr = out, out
+	command.WaitDelay = time.Second
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("shared service confirmed, but the use-better-orchestrator skill update failed: %w. Check the paths above and run update again", err)
+	}
+	return nil
+}
+
+func updateService(ctx context.Context, dir, executable string, wait bool, readinessLimit time.Duration, out io.Writer, harnesses []string) error {
 	pending, err := readGoServiceUpdate(dir, executable)
 	if err != nil {
 		return err

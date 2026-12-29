@@ -45,6 +45,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "update --sync-skill":
+		// This fixture has no installed skills.
+		return
 	case "version --json":
 		_ = json.NewEncoder(os.Stdout).Encode(buildinfo.Current())
 	case "serve --check-history":

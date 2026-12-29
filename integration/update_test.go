@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,14 +15,33 @@ import (
 )
 
 func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testing.T) {
-	h := newUpdateHarness(t)
+	h, skill := newUpdateHarness(t)
 	dir := filepath.Dir(h.binary)
 	oldPID, _ := servicePID(h)
 	oldBuild := cliJSON[buildinfo.Build](h, "version", "--json")
 	mcp := connectMCP(h)
 
 	candidate := filepath.Join(dir, "candidate")
-	build := exec.CommandContext(h.context, "go", "build", "-trimpath", "-buildvcs=false", "-o", candidate, "./cmd/better-orchestrator")
+	// Give the candidate a different embedded skill so the running updater
+	// cannot pass this test by copying its own version.
+	const installedSkill = "Skill from the new build.\n"
+	source, err := filepath.Abs("../skills/use-better-orchestrator/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(dir, "replacement.md")
+	overlay := filepath.Join(dir, "overlay.json")
+	data, err := json.Marshal(map[string]any{"Replace": map[string]string{source: replacement}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacement, []byte(installedSkill), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlay, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.CommandContext(h.context, "go", "build", "-trimpath", "-buildvcs=false", "-overlay", overlay, "-o", candidate, "./cmd/better-orchestrator")
 	build.Dir = ".."
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the fake installer's candidate: %v\n%s", err, output)
@@ -39,6 +59,9 @@ func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testin
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(output), "busy fixture") || !strings.Contains(string(output), "--wait") {
 		t.Fatalf("update while busy = %v\n%s", err, output)
+	}
+	if readFile(t, skill) != previousSkill(t) {
+		t.Fatal("busy update changed the skill")
 	}
 	if pid, _ := servicePID(h); pid != oldPID {
 		t.Fatalf("service changed while busy: %d → %d", oldPID, pid)
@@ -69,7 +92,11 @@ func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testin
 	if result.err != nil || newPID == oldPID || !processAlive(newPID) {
 		t.Fatalf("update --wait (pid %d → %d) = %v\n%s", oldPID, newPID, result.err, result.output)
 	}
+	if got := readFile(t, skill); got != installedSkill {
+		t.Fatalf("installed skill = %q", got)
+	}
 	for _, want := range []string{
+		skill + ": Updated skill",
 		"Old build: " + oldBuild.String(),
 		"New build: " + newBuild.String(),
 		"In Claude Code, reconnect this session (/mcp → Reconnect). In Copilot CLI, restart the session. In any other client, restart the session.",
@@ -96,6 +123,43 @@ func TestUpdateWithFakeInstallerRefusesBusyWorkersThenWaitsAndRestarts(t *testin
 	}
 }
 
+func TestUpdateRetriesSkillAfterPartialFailureOnCurrentBuild(t *testing.T) {
+	h, skill := newUpdateHarness(t)
+	pid, _ := servicePID(h)
+	installer := writeUpdateInstaller(t, `cp `+shellPath(h.binary)+` "$GOBIN/better-orchestrator"`)
+	codex := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(codex, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.env = append(h.env, "CODEX_HOME="+codex, "PATH="+installer+":"+os.Getenv("PATH"))
+	output, err := h.command("update").CombinedOutput()
+	if err == nil || !strings.Contains(string(output), codex) || !strings.Contains(string(output), skill+": Updated") ||
+		!strings.Contains(string(output), "shared service confirmed") {
+		t.Fatalf("partial skill update = %v\n%s", err, output)
+	}
+	want := readFile(t, "../skills/use-better-orchestrator/SKILL.md")
+	if readFile(t, skill) != want {
+		t.Fatal("an error in one home prevented the other skill update")
+	}
+	if err := os.Remove(codex); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(codex, "skills", "use-better-orchestrator", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(other), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte(previousSkill(t)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	output, err = h.command("update").CombinedOutput()
+	if err != nil || readFile(t, other) != want || !strings.Contains(string(output), skill+": Skill already current") {
+		t.Fatalf("repeat update = %v\n%s", err, output)
+	}
+	if got, _ := servicePID(h); got != pid {
+		t.Fatalf("skill update restarted the service: %d → %d", pid, got)
+	}
+}
+
 func TestUpdateWithOfflineInstallerLeavesServiceRunning(t *testing.T) {
 	h := newSessionFixture(t)
 	h.env = append(h.env, "PATH="+writeUpdateInstaller(t, `echo 'Could not resolve host: github.com' >&2
@@ -112,7 +176,7 @@ func TestUpdateWithOfflineInstallerLeavesServiceRunning(t *testing.T) {
 }
 
 func TestUpdateRestoresThePreviousServiceWhenCandidateCrashes(t *testing.T) {
-	h := newUpdateHarness(t)
+	h, skill := newUpdateHarness(t)
 	original, err := os.Stat(h.binary)
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +194,9 @@ func TestUpdateRestoresThePreviousServiceWhenCandidateCrashes(t *testing.T) {
 			t.Fatalf("update after startup failure = %v, want %q\n%s", err, want, output)
 		}
 	}
+	if readFile(t, skill) != previousSkill(t) {
+		t.Fatal("rollback changed the skill")
+	}
 	installed, err := os.Stat(h.binary)
 	if err != nil || !os.SameFile(original, installed) {
 		t.Fatalf("update did not restore the previous executable: %v", err)
@@ -144,7 +211,7 @@ func TestUpdateRestoresThePreviousServiceWhenCandidateCrashes(t *testing.T) {
 }
 
 func TestUpdateLeavesTheServiceAloneWhenTheCandidateCannotRestoreTheHistory(t *testing.T) {
-	h := newUpdateHarness(t)
+	h, skill := newUpdateHarness(t)
 	original, err := os.Stat(h.binary)
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +228,9 @@ func TestUpdateLeavesTheServiceAloneWhenTheCandidateCannotRestoreTheHistory(t *t
 		if err == nil || !strings.Contains(string(output), want) {
 			t.Fatalf("update with a candidate that cannot restore the history = %v, want %q\n%s", err, want, output)
 		}
+	}
+	if readFile(t, skill) != previousSkill(t) {
+		t.Fatal("failed history check changed the skill")
 	}
 	if installed, err := os.Stat(h.binary); err != nil || !os.SameFile(original, installed) {
 		t.Fatalf("update replaced the installed executable: %v", err)
@@ -223,7 +293,12 @@ func main() {
 	return candidate
 }
 
-func newUpdateHarness(t *testing.T) *harness {
+func previousSkill(t *testing.T) string {
+	t.Helper()
+	return readFile(t, "../cmd/better-orchestrator/testdata/previous-skill.md")
+}
+
+func newUpdateHarness(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newSessionFixture(t)
 	h.crash()
@@ -254,7 +329,14 @@ func newUpdateHarness(t *testing.T) *harness {
 	h.env = append(h.env, "HOME="+home, "CLAUDE_CONFIG_DIR=", "CODEX_HOME=")
 	h.startService()
 	stopStartedService(h)
-	return h
+	skill := filepath.Join(home, ".agents", "skills", "use-better-orchestrator", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skill, []byte(previousSkill(t)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return h, skill
 }
 
 func writeUpdateInstaller(t *testing.T, script string) string {
