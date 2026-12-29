@@ -588,6 +588,7 @@ func (s *Service) runCheckCommands(ctx context.Context, run *workerRun, request 
 		s.mu.Lock()
 		filter := request.output.Filter
 		run.worker.LatestActivity = OneLineActivity(fmt.Sprintf("Running check %d of %d: %s", i+1, len(steps), command), MaxListedActivity)
+		s.noteActivityLocked(run, run.worker.LatestActivity)
 		s.mu.Unlock()
 
 		host := dirs.Command(command, w.Worktree.Path)

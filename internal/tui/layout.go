@@ -116,8 +116,11 @@ func (m model) headerStatusLines() []string {
 		notices = append(notices, s.renderBar(nil, width, notice))
 	}
 
-	if m.attentionNotice != "" {
-		notice := s.bar.Inherit(s.muted).Render(" " + ansi.Truncate(m.attentionNotice, max(1, width-2), "…"))
+	if text := m.attentionNotice; text != "" {
+		if text == noAttentionNotice && (m.attentionCoverageMissing() || m.hasWorkerOverview() && m.workerOverview().partial) {
+			text = "Attention overview incomplete"
+		}
+		notice := s.bar.Inherit(s.muted).Render(" " + ansi.Truncate(text, max(1, width-2), "…"))
 		notices = append(notices, s.renderBar(nil, width, notice))
 	}
 
@@ -129,7 +132,13 @@ func (m model) headerStatusLines() []string {
 	available := max(0, m.height-m.footerHeight()-4)
 	notices = notices[:min(len(notices), available)]
 	limits := m.planLimitLines()
-	return append(limits[:min(len(limits), available-len(notices))], notices...)
+	lines := append(limits[:min(len(limits), available-len(notices))], notices...)
+	if len(lines) < available && m.height >= 20 && m.hasMainKeys() && !m.inboxShown() && m.hasWorkerOverview() {
+		if overview := m.workerOverviewLine(); overview != "" {
+			lines = append(lines, s.renderBar(nil, width, s.bar.Render(overview)))
+		}
+	}
+	return lines
 }
 
 const (

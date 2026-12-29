@@ -138,7 +138,7 @@ func (s *Service) TUISnapshot(query TUISnapshotQuery) *TUISnapshotDelta {
 }
 
 func (s *Service) observeTUISummary(state *tuiSnapshotState, delta *TUISnapshotDelta, since, next uint64) {
-	workers := s.workerSnapshotsLocked()
+	workers := s.snapshotWorkersLocked(true)
 	delta.NoLiveWorkers = len(workers) == 0
 	order := make([]string, 0, len(workers))
 	for _, w := range workers {

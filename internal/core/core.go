@@ -371,6 +371,8 @@ type Worker struct {
 	CommitConvention string `json:"commit_convention,omitempty"`
 	Status           string `json:"status"`
 	LatestActivity   string `json:"latest_activity"`
+	// ListActivity is supplied by the TUI snapshot, for selected and unselected workers.
+	ListActivity *TUIWorkerActivity `json:"list_activity,omitempty"`
 	// PendingQuestion is set only on the copies returned by ListWorkers.
 	PendingQuestion string `json:"pending_question,omitempty"`
 	// Stalled is set only on the copies returned by List, ListWorkers and
@@ -520,6 +522,8 @@ type workerRun struct {
 	queue   []*requestRun
 	wake    chan struct{}
 	stopped chan struct{}
+
+	activityEvidence toolActivityEvidence
 
 	mcpStatusSource worker.MCPServerStatusSource
 	// A Copilot cap still blocks this worker if writing the history failed.
@@ -1467,7 +1471,7 @@ func (s *Service) SnapshotForRun(label string) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	workers := s.workerSnapshotsLocked()
+	workers := s.snapshotWorkersLocked(true)
 	data := s.snapshotMetadataLocked(workers)
 	data.Workers, data.Requests = workers, make(map[string]Request)
 	if label = workerLabel(label); label != "" {
@@ -1511,6 +1515,10 @@ func (s *Service) snapshotRequestLocked(id string) (Request, []ThinkingBlock) {
 }
 
 func (s *Service) workerSnapshotsLocked() []Worker {
+	return s.snapshotWorkersLocked(false)
+}
+
+func (s *Service) snapshotWorkersLocked(tui bool) []Worker {
 	readReport := sync.OnceValue(func() quotaReport { return readQuotaReport(s.providerQuotaPath) })
 	workers := make([]Worker, 0, len(s.workers))
 	for _, run := range s.workers {
@@ -1547,6 +1555,9 @@ func (s *Service) workerSnapshotsLocked() []Worker {
 		if worker.Closed {
 			worker.Status = "closing"
 			worker.LatestActivity = "Closing worker"
+		}
+		if tui {
+			worker.ListActivity = s.tuiWorkerActivityLocked(run, worker.LatestActivity)
 		}
 		workers = append(workers, worker)
 	}

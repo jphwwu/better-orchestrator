@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -212,6 +213,57 @@ func TestTUISnapshotReaderSupportsOldAndRestartedServices(t *testing.T) {
 	if !restarted.Reset {
 		t.Fatal("the restarted service did not replace the previous snapshot")
 	}
+}
+
+func TestTUIWorkerActivitySurvivesTwoReadersAndDropsOnLegacyResponse(t *testing.T) {
+	service := snapshotHistory(t, 2, 1, 200)
+	handler := serverFor(service, user).Handler
+	client := &Client{http: &http.Client{Transport: handlerTransport{handler}}, actor: user}
+	fetch := func(previous SnapshotView, selected string) (SnapshotView, bool) {
+		t.Helper()
+		view, changed, err := client.RefreshSnapshot(t.Context(), previous, selected, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view, changed
+	}
+	first, _ := fetch(SnapshotView{}, "worker_00")
+	second, _ := fetch(SnapshotView{}, "worker_01")
+	got := first.Data.Workers[1].ListActivity
+	if other := second.Data.Workers[1].ListActivity; got == nil || other == nil || *got != *other ||
+		got.Task != "Inspect the repository" || got.RequestID != "request_01_00" ||
+		first.Data.Requests["request_01_00"].Task != "" || first.Data.Requests["request_01_00"].ResultRead {
+		t.Fatalf("unselected row = %+v, selected = %+v", got, other)
+	}
+	if view, changed := fetch(first, "worker_00"); changed || *view.Data.Workers[1].ListActivity != *got {
+		t.Fatal("an unchanged refresh replaced the activity evidence")
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	client.http.Transport = canceledActivityTransport{}
+	if view, changed, err := client.RefreshSnapshot(canceled, first, "worker_00", nil); !errors.Is(err, context.Canceled) ||
+		changed || view.Data.Workers[1].ListActivity != got {
+		t.Fatalf("canceled refresh returned changed=%t, err=%v", changed, err)
+	}
+
+	legacy := service.Snapshot()
+	for i := range legacy.Workers {
+		legacy.Workers[i].ListActivity = nil
+	}
+	client.http.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, legacy)
+	})}
+	view, changed := fetch(first, "worker_00")
+	if !changed || view.Data.Workers[1].ListActivity != nil || !view.HasConversation("worker_01") || !got.ObservedAt.IsZero() {
+		t.Fatalf("legacy refresh reused newer activity or fabricated a timestamp: %+v", view.Data.Workers[1].ListActivity)
+	}
+}
+
+type canceledActivityTransport struct{}
+
+func (canceledActivityTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return nil, req.Context().Err()
 }
 
 func TestTUISnapshotConfirmsEmptyOnlyWithCurrentService(t *testing.T) {
