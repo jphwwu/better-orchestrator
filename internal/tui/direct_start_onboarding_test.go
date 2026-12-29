@@ -12,12 +12,13 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/local/statetest"
 )
 
 func TestEmptyProfileShowsBothStartPathsAndPreviewWarning(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {110, 30}} {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
-			t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", t.TempDir())
+			t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", statetest.PrivateDir(t))
 			m := startModel(t.Context(), "", nil)
 			m.executable = "/a long installation directory with spaces/bin/better-orchestrator"
 			m.keys = keyNotation{mac: true}
@@ -50,7 +51,7 @@ func TestEmptyProfileShowsBothStartPathsAndPreviewWarning(t *testing.T) {
 }
 
 func TestNarrowEmptyProfileScrollsToPrivateSessionHelp(t *testing.T) {
-	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", t.TempDir())
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", statetest.PrivateDir(t))
 	m := startModel(t.Context(), "", nil)
 	m.width, m.height = 50, 20
 	m.discovered = true
@@ -86,7 +87,7 @@ func TestPreviewNamesTheRunningExecutableOutsidePath(t *testing.T) {
 }
 
 func TestOnboardingWaitsForCurrentSessionAndPreservesNavigation(t *testing.T) {
-	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", t.TempDir())
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", statetest.PrivateDir(t))
 	m := newTerminalModel(t.Context())
 	m.inboxOpen = true
 	m.settings = &local.TUISettings{WorkerGrouping: local.GroupFlat}
@@ -173,11 +174,7 @@ func TestOnboardingStaysOffWhenTheScopeHidesWorkers(t *testing.T) {
 }
 
 func TestDiscoveryDoesNotTreatACrashedPrivateSessionAsFirstUse(t *testing.T) {
-	root, err := os.MkdirTemp("/tmp", "bo-private-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := statetest.PrivateDir(t)
 	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", root)
 	dir := filepath.Join(root, core.SessionsDirectory, "stopped")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -210,11 +207,7 @@ func TestDiscoveryDoesNotTreatACrashedPrivateSessionAsFirstUse(t *testing.T) {
 func TestDiscoveryDoesNotTreatAnUnansweredSocketAsNoSession(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stale=%v", stale), func(t *testing.T) {
-			dir, err := os.MkdirTemp("/tmp", "bo-discovery-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			dir := statetest.PrivateDir(t)
 			t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", dir)
 			path := filepath.Join(dir, "tui.sock")
 			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})

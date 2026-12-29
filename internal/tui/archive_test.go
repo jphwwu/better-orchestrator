@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jphwwu/better-orchestrator/internal/core"
 	"github.com/jphwwu/better-orchestrator/internal/local"
+	"github.com/jphwwu/better-orchestrator/internal/local/statetest"
 )
 
 func TestArchiveShowsWhoClosedWorkerAndOmitsUnknownActor(t *testing.T) {
@@ -257,7 +258,7 @@ func TestEmptyListStaysNoWorkersYetWithoutClosedWorkers(t *testing.T) {
 }
 
 func TestClosedWorkerCountDoesNotCrossRepositoryScopes(t *testing.T) {
-	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", t.TempDir())
+	t.Setenv("BETTER_ORCHESTRATOR_STATE_DIR", statetest.PrivateDir(t))
 	m := emptyModel(105, 1)
 	m.scope = &local.RepositoryScope{Name: "alpha", CommonDir: t.TempDir()}
 	m.requested, m.allTabs = m.current, m.sessions

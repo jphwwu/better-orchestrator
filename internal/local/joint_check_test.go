@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jphwwu/better-orchestrator/internal/core"
+	"github.com/jphwwu/better-orchestrator/internal/local/statetest"
 )
 
 func TestJointCheckRefusesMissingAndIncompatibleServiceVersions(t *testing.T) {
@@ -57,7 +58,7 @@ func TestJointCheckServiceReadFailuresKeepOperationalGuidance(t *testing.T) {
 		return client.JointCheck(ctx, t.TempDir(), []string{"worker_a", "worker_b"}, core.JointReviewOptions{SubmissionID: "pair"})
 	}
 	t.Run("unreachable socket", func(t *testing.T) {
-		client := clientForDirectory(t.TempDir(), coordinator)
+		client := clientForDirectory(statetest.PrivateDir(t), coordinator)
 		report, err := run(t.Context(), client)
 		if !errors.Is(err, errUnreachable) || !strings.Contains(report.NextAction, "Make the shared service reachable") || report.ReadyForDecision {
 			t.Fatalf("unreachable service: %+v %v", report, err)

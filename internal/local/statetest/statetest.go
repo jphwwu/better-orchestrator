@@ -11,6 +11,22 @@ import (
 // Directory is the state directory that tests get unless they set their own.
 var Directory string
 
+// PrivateDir gives a test a 0700 state directory with room for Unix socket
+// names even when the test name or the system's temporary path is long.
+func PrivateDir(t testing.TB) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "bo-state-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
+}
+
 // Run runs the tests of a package with a temporary state directory and
 // returns their exit code. A test still sets its own directory with t.Setenv;
 // this one catches a test that forgets to, and work that outlives its test
