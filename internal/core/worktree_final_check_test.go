@@ -91,7 +91,7 @@ func TestWorktreeCleanupExplainsMissingOwnership(t *testing.T) {
 	if err != nil || preview.Token != "" || !strings.Contains(preview.Blocked, "ownership") || !strings.Contains(preview.Blocked, "Save local work") {
 		t.Fatalf("preview = %+v, %v", preview, err)
 	}
-	requireWorktreeKept(t, service, worker, closeWriterFor(t, service, worker), "Save local work")
+	requireUnconfirmedClose(t, service, worker, closeWriterFor(t, service, worker), "Save local work", true)
 }
 
 func TestWorktreeRemovalRechecksOwnershipAfterPreview(t *testing.T) {

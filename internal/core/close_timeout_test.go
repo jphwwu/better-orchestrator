@@ -9,32 +9,40 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
-// Block exactly one Git call on a pipe with no writer. Expire the budget
+// Block exactly one Git call on a pipe. Expire the budget
 // only after that call has started, independent of how fast the host runs.
 func interruptCloseGit(t *testing.T, service *Service, writer Worker, match string, whileBlocked func()) CloseResult {
 	t.Helper()
 	calls := interceptGit(t, fmt.Sprintf(`
 case "$*" in *"%s"*)
 	if [ ! -e "$CALLS" ]; then
-		: > "$CALLS"
-		read line < "$CALLS.pipe"
+		{ : > "$CALLS"; read line; } < "$CALLS.pipe"
 		exit 1
 	fi ;;
 esac`, match))
 	if err := syscall.Mkfifo(calls+".pipe", 0600); err != nil {
 		t.Fatal(err)
 	}
+	// EOF releases the fixture even if a regression prevents cancellation
+	// from reaching Git, or the test exits inside whileBlocked.
+	pipe, err := os.OpenFile(calls+".pipe", os.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipe.Close()
 	ctx, expire := context.WithCancelCause(t.Context())
 	defer expire(nil)
-	finished := make(chan CloseResult, 1)
+	type answer struct {
+		result CloseResult
+		err    error
+	}
+	finished := make(chan answer, 1)
 	go func() {
 		result, err := service.CloseWorkerResult(ctx, writer.ID, false)
-		if err != nil {
-			t.Errorf("close: %v", err)
-		}
-		finished <- result
+		finished <- answer{result, err}
 	}()
 	waitUntil(t, match, func() bool {
 		_, err := os.Stat(calls)
@@ -42,7 +50,16 @@ esac`, match))
 	})
 	whileBlocked()
 	expire(context.DeadlineExceeded)
-	result := <-finished
+	var result CloseResult
+	select {
+	case reply := <-finished:
+		if reply.err != nil {
+			t.Fatal(reply.err)
+		}
+		result = reply.result
+	case <-time.After(5 * time.Second):
+		t.Fatalf("close did not stop after interrupting git %s", match)
+	}
 	for _, part := range []string{"Overall cleanup deadline", match, "retrying close"} {
 		if !strings.Contains(result.Message, part) {
 			t.Fatalf("close result = %+v, want %q", result, part)
@@ -84,8 +101,7 @@ func TestCloseStopsDuringMergeProofAndRechecksLocalWork(t *testing.T) {
 			t.Fatalf("concurrent result = %+v", other)
 		}
 	})
-	requireWorktreeKept(t, service, writer, first, "merge-base")
-	requireCloseState(t, writer, true, true)
+	requireUnconfirmedClose(t, service, writer, first, "merge-base", true)
 	if record, err := service.loadWorktreeRemoval(writer); err != nil || record != nil {
 		t.Fatalf("unexpected acceptance = %+v, %v", record, err)
 	}
@@ -260,6 +276,35 @@ func TestCloseInterruptedAtWorktreeRemovalRequiresFreshOwnership(t *testing.T) {
 	if err := os.WriteFile(owner, []byte("another-worker"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	requireWorktreeKept(t, service, writer, closeWriterFor(t, service, writer), "ownership")
-	requireCloseState(t, writer, true, true)
+	requireUnconfirmedClose(t, service, writer, closeWriterFor(t, service, writer), "ownership", true)
+}
+
+func requireUnconfirmedClose(t *testing.T, service *Service, writer Worker, result CloseResult, reason string, branchPresent bool) {
+	t.Helper()
+	if result.WorktreeRemoved || result.BranchRemoved || result.WorktreeKept != "" ||
+		!strings.Contains(result.CleanupUnconfirmed, reason) || !strings.Contains(result.Message, reason) ||
+		!strings.Contains(result.Message, "Cleanup unconfirmed for worktree "+writer.Worktree.Path) ||
+		!strings.Contains(result.Message, "git worktree list") || strings.Contains(result.Message, "Kept its worktree") {
+		t.Fatalf("close = %+v, want unconfirmed cleanup because of %q", result, reason)
+	}
+	requireCloseState(t, writer, true, branchPresent)
+	if archivedWorker(t, service, writer.ID).WorktreeRemoved {
+		t.Fatal("an unconfirmed close marked the worktree removed")
+	}
+}
+
+func TestCloseDoesNotClaimAMissingBranchWasKept(t *testing.T) {
+	t.Parallel()
+	repo := initMergedRepository(t)
+	service, writer := startFinishedWriter(t, repo, twoCommits)
+	publish(t, repo, writer.Worktree.Branch)
+	closeGit(t, repo, "update-ref", "-d", "refs/heads/"+writer.Worktree.Branch)
+	requireCloseState(t, writer, true, false)
+	requireUnconfirmedClose(t, service, writer, closeWriterFor(t, service, writer), "recorded branch is missing", false)
+	if record, err := service.loadWorktreeRemoval(writer); err != nil || record != nil {
+		t.Fatalf("unexpected acceptance = %+v, %v", record, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(writer.Worktree.Path, "feature.txt")); err != nil || string(data) != "feature\n" {
+		t.Fatalf("writer's file = %q, %v", data, err)
+	}
 }

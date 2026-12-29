@@ -77,9 +77,11 @@ type sectionCloseResult struct {
 	total, remaining, failed int
 	// skipped counts the workers that a close for idle workers left open
 	// because they had work again.
-	skipped    int
-	idleOnly   bool
-	firstError error
+	skipped      int
+	idleOnly     bool
+	firstError   error
+	unconfirmed  int
+	firstWarning string
 }
 
 // sectionClose is the open confirmation for a section, or nil.
@@ -269,6 +271,11 @@ func (m *model) finishSectionClose(msg workerClosedMessage) {
 		if result.firstError == nil {
 			result.firstError = msg.err
 		}
+	} else if msg.result.CleanupUnconfirmed != "" {
+		result.unconfirmed++
+		if result.firstWarning == "" {
+			result.firstWarning = oneLine(msg.workerID) + " · " + oneLine(msg.result.CleanupUnconfirmed)
+		}
 	}
 
 	if result.remaining != 0 || msg.sessionID != m.current {
@@ -277,6 +284,23 @@ func (m *model) finishSectionClose(msg workerClosedMessage) {
 	skipped := ""
 	if result.skipped > 0 {
 		skipped = fmt.Sprintf(" · %d skipped, no longer idle", result.skipped)
+	}
+	if result.unconfirmed > 0 {
+		// Put the next step and all counts ahead of potentially long details.
+		closed := result.total - result.skipped - result.failed
+		notice := fmt.Sprintf("Cleanup unconfirmed (%d) · Check git worktree list", result.unconfirmed)
+		if result.failed > 0 {
+			notice += fmt.Sprintf(" · %d failed", result.failed)
+		}
+		if result.skipped > 0 {
+			notice += fmt.Sprintf(" · %d skipped (busy)", result.skipped)
+		}
+		notice += fmt.Sprintf(" · %d closed", closed)
+		if result.firstError != nil {
+			notice += " · " + oneLine(result.firstError.Error())
+		}
+		m.attentionNotice = notice + " · " + result.firstWarning
+		return
 	}
 	if result.failed > 0 {
 		m.attentionNotice = fmt.Sprintf("Close section: %d of %d failed · %s", result.failed, result.total, oneLine(result.firstError.Error())) + skipped
