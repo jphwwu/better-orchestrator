@@ -157,6 +157,10 @@ func (s *Service) sendNowLocked(ctx context.Context, run *workerRun, target *req
 			return Receipt{}, err
 		}
 	}
+	// A second sender may have waited above with the service lock released.
+	if err := run.checkMessageTargetLocked(input); err != nil {
+		return Receipt{}, err
+	}
 	if runTarget != nil {
 		if err := runTarget.checkLocked(run.worker); err != nil {
 			return Receipt{}, err

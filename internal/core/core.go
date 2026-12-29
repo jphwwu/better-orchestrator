@@ -114,6 +114,9 @@ type StartInput struct {
 }
 
 type SubmitInput struct {
+	// Only the user socket accepts a precondition on the displayed worker.
+	MessageTarget *MessageTarget `json:"-"`
+
 	WorkerID     string  `json:"worker_id,omitempty" jsonschema:"ID of a single worker receiving the request. Excludes run_label."`
 	RunLabel     string  `json:"run_label,omitempty" jsonschema:"Send to each worker of your conversation with this run label. Excludes worker_id."`
 	Profile      string  `json:"profile,omitempty" jsonschema:"Apply a user-local profile's review and Codex model defaults to this request"`
@@ -1241,6 +1244,9 @@ func (s *Service) submitScoped(ctx context.Context, input SubmitInput, sender Se
 		return Receipt{}, errors.New("worker worktree is being removed")
 	}
 
+	if err := run.checkMessageTargetLocked(input); err != nil {
+		return Receipt{}, err
+	}
 	plan, err := s.planDeliveryLocked(run, input, sender)
 	if err != nil {
 		return Receipt{}, err

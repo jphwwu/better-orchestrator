@@ -17,7 +17,8 @@ type closeConfirmation struct {
 	section  *sectionCloseConfirmation
 	// cancel makes this the confirmation of Ctrl+K, which cancels the work of
 	// the worker and keeps the worker.
-	cancel bool
+	cancel    bool
+	interrupt *interruptConfirmation
 }
 
 type workerCloseClient interface {
@@ -57,6 +58,14 @@ func (m model) closeConfirmationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if dialog := m.closeConfirmation.interrupt; dialog != nil {
+		if msg.Type == tea.KeyEnter {
+			cmd := m.confirmInterrupt(dialog)
+			return m, cmd
+		}
+		m.closeConfirmation = nil
+		return m, nil
+	}
 	if m.closeConfirmation.cancel {
 		// Only Enter cancels; Ctrl+C and every other key keep the work.
 		if msg.Type == tea.KeyEnter {
@@ -86,6 +95,12 @@ func (m model) closeConfirmationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) closeConfirmationAction(action string) (tea.Model, tea.Cmd) {
+	if m.closeConfirmation.interrupt != nil {
+		if action == "esc" {
+			m.closeConfirmation = nil
+		}
+		return m, nil
+	}
 	if m.closeConfirmation.cancel {
 		switch action {
 		case "confirm-cancel":
@@ -133,6 +148,9 @@ func (m model) closeConfirmationAction(action string) (tea.Model, tea.Cmd) {
 }
 
 func (m model) closeConfirmationLines(width int) []string {
+	if m.closeConfirmation.interrupt != nil {
+		return m.interruptLines(width)
+	}
 	if m.closeConfirmation.cancel {
 		return m.cancelConfirmationLines(width)
 	}
@@ -173,9 +191,10 @@ func (m *model) closeWorker(client workerCloseClient, workerID string, section *
 }
 
 func (m *model) finishWorkerClose(msg workerClosedMessage) {
-	delete(m.closingWorkers, msg.workerID)
+	messages := m.messagesFor(msg.sessionID)
+	delete(messages.closingWorkers, msg.workerID)
 	if msg.err == nil {
-		delete(m.drafts, msg.workerID)
+		delete(messages.drafts, msg.workerID)
 	}
 	if msg.section != nil {
 		m.finishSectionClose(msg)
@@ -197,7 +216,7 @@ func (m model) closeWorkerButton() button {
 }
 
 func (m *model) clearUnavailableCloseConfirmation() {
-	if m.closeConfirmation == nil {
+	if m.closeConfirmation == nil || m.closeConfirmation.interrupt != nil {
 		return
 	}
 	if m.closeConfirmation.section != nil {

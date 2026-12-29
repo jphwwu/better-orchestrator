@@ -58,6 +58,7 @@ func TestWorkersShareQueuedMessagesAndKeepRepliesWithTheirRequests(t *testing.T)
 	const secondReply = "Second worker reply to the user."
 
 	releaseFirst := make(chan struct{})
+	releaseSecond := make(chan struct{})
 	model := func(w http.ResponseWriter, r *http.Request) {
 		messages, err := modelUserMessages(r)
 		if err != nil || len(messages) == 0 {
@@ -85,7 +86,11 @@ func TestWorkersShareQueuedMessagesAndKeepRepliesWithTheirRequests(t *testing.T)
 			}
 			conversationReply(w, "wrong-order", "Coordinating agent message arrived out of order.")
 		case secondTask:
-			conversationReply(w, "second", "Second worker original reply.")
+			select {
+			case <-releaseSecond:
+				conversationReply(w, "second", "Second worker original reply.")
+			case <-r.Context().Done():
+			}
 		case secondFollowUp:
 			if len(messages) >= 2 && messages[len(messages)-2] == secondTask {
 				conversationReply(w, "second-follow-up", secondReply)
@@ -108,6 +113,7 @@ func TestWorkersShareQueuedMessagesAndKeepRepliesWithTheirRequests(t *testing.T)
 	terminal.expect(h.context, t, userDraft)
 	terminal.typeKeys(t, "\x1b[B")
 	terminal.expect(h.context, t, secondTask)
+	terminal.expectScreen(t, 30, 120, "the second worker still running", screenHas(secondTask, "Enter queues"))
 	terminal.typeKeys(t, secondFollowUp)
 	terminal.expect(h.context, t, secondFollowUp)
 
@@ -134,6 +140,14 @@ func TestWorkersShareQueuedMessagesAndKeepRepliesWithTheirRequests(t *testing.T)
 	beforeSelection = len(terminal.contents())
 	terminal.typeKeys(t, "\x1b[B")
 	terminal.expectAfter(h.context, t, beforeSelection, secondFollowUp)
+	// The draft was for the queue. Finish the same request now so the
+	// first Enter must warn before the draft can start a follow-up.
+	close(releaseSecond)
+	terminal.expectScreen(t, 30, 120, "the second worker ready for a follow-up",
+		screenHas("Second worker original reply.", secondFollowUp, "Enter to send a follow-up"))
+	terminal.typeKeys(t, "\r")
+	terminal.expectScreen(t, 30, 120, "the changed delivery and the preserved draft",
+		screenHas("Target changed", "Draft kept", secondFollowUp, "Enter to send a follow-up"))
 	terminal.typeKeys(t, "\r")
 	terminal.expect(h.context, t, secondReply)
 

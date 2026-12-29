@@ -221,7 +221,7 @@ func (s *theme) claudeSubagentStatus(agent local.ClaudeSubagent) string {
 
 func (m model) claudeSubagentDetails(agent local.ClaudeSubagent, width int) []string {
 	s := m.theme()
-	lines := []string{fit(s.claudeSubagentStatus(agent), width)}
+	lines := []string{fit(s.claudeSubagentStatus(agent), width), fit(s.muted.Render("Only Claude Code can direct this subagent."), width)}
 	fields := []struct{ label, value string }{
 		{"Type", agent.Type},
 		{"Description", agent.Description},

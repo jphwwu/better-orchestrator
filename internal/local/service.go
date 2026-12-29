@@ -419,15 +419,21 @@ func serverFor(service *core.Service, actor role) *http.Server {
 	mux.HandleFunc("POST /v4/workers", startWorker)
 	mux.HandleFunc("POST /v5/workers", startWorker)
 	submit := func(w http.ResponseWriter, r *http.Request) {
-		var input core.SubmitInput
-		if _, err := decodeRequestBody(w, r, &input, true); err != nil {
+		var body userSubmission
+		var target any = &body.SubmitInput
+		if actor == user {
+			target = &body
+		}
+		if _, err := decodeRequestBody(w, r, target, true); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 
+		input := body.SubmitInput
 		sender := core.Coordinator
 		if actor == user {
 			sender = core.User
+			input.MessageTarget = body.Expected
 		} else {
 			input.WorkerOwner = requestWorkerOwner(r)
 		}

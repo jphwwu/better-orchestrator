@@ -129,7 +129,10 @@ func TestAttentionEmptyNoticeClearsAsTheDecisionBecomesVisible(t *testing.T) {
 				t.Fatalf("F3 selected %q, want the session with the decision", m.current)
 			}
 			find(t, m, decision)
-			if string(m.drafts["w1"].text) != "Keep this draft" || len(m.readResults) != 2 || !m.readResults["r1"] || !m.readResults["r3"] {
+			if test.otherTab && len(m.drafts["w1"].text) != 0 {
+				t.Fatal("the other session exposed the original draft")
+			}
+			if string(m.messagesFor("a").drafts["w1"].text) != "Keep this draft" || len(m.readResults) != 2 || !m.readResults["r1"] || !m.readResults["r3"] {
 				t.Fatal("the snapshot or F3 changed the draft or read state")
 			}
 		})

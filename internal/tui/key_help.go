@@ -89,8 +89,9 @@ func helpGroups() []helpGroup {
 		}},
 		{"Conversation", []helpEntry{
 			{keys: []string{"enter"}, label: "Queues behind the running request; an idle worker gets the message at once", action: "send"},
-			bound("Stops the running request, then starts your message (interrupt and send)", "ctrl+b", "alt+i"),
+			bound("Stops the running request, then starts your message (interrupt and send) after confirmation", "ctrl+b", "alt+i"),
 			bound("Keeps the running request and adds your message (send now)", "ctrl+s", "alt+n"),
+			typed("Insert a line break in your message", "ctrl+j"),
 			typed("Delete the word before the cursor (Option+Backspace)", "alt+backspace"),
 			{keys: []string{"ctrl+u"}, label: "Delete all text before the cursor while a message is typed (Command+Backspace)", mainOnly: true},
 			bound("Scroll", "ctrl+u", "ctrl+d"),
@@ -255,7 +256,7 @@ func (m model) helpSendStates(covered bool) (enter, now, interrupt string) {
 		return all("locked, Esc the notice")
 	}
 
-	worker := m.data.Workers[m.selected]
+	worker := deliveryOptions(m.data.Workers[m.selected])
 	draft := m.drafts[worker.ID]
 	_, canceling := m.cancellations[worker.ID]
 	switch {
@@ -263,6 +264,10 @@ func (m model) helpSendStates(covered bool) (enter, now, interrupt string) {
 		return all("locked, worker closing")
 	case draft.pending:
 		return all("locked, still sending")
+	case m.messageUnavailable(worker) != "":
+		return all("locked, " + m.messageUnavailable(worker))
+	case draft.unconfirmedText():
+		return all("locked, check history")
 	case canceling && draft.submission == nil:
 		return "sends after the cancel", "locked while canceling", "locked while canceling"
 	case canceling:
@@ -270,7 +275,7 @@ func (m model) helpSendStates(covered bool) (enter, now, interrupt string) {
 	case !knownStatus(worker.Status):
 		return "queues, status unknown", "locked, status unknown", "locked, status unknown"
 	case !m.busyWorker(worker):
-		return "sends at once (idle)", "sends like Enter (idle)", "sends like Enter (idle)"
+		return "sends at once (idle)", "locked (idle)", "locked (idle)"
 	}
 
 	enter, now, interrupt = "queues", "available", "available"
